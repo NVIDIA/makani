@@ -236,6 +236,49 @@ class TestPreprocessor2DBasic(unittest.TestCase):
         xr = pp.history_denormalize(pp.history_normalize(x, stats), stats)
         self.assertTrue(compare_tensors("roundtrip exponential", xr, x, atol=1e-5, rtol=1e-4, verbose=verbose))
 
+    def test_history_normalize_constant_channels(self):
+        """A zero-variance history can be normalized and differentiated through its statistics."""
+        pp = self._make_pp_mean(n_history=1)
+        x = torch.zeros(self.B, 2, 2, self.H, self.W)
+        x[:, :, 1] = 4.0
+        x.requires_grad_()
+
+        stats = pp.compute_history_stats(x)
+        xn = pp.history_normalize(x, stats)
+        torch.testing.assert_close(xn, torch.zeros_like(xn))
+        torch.testing.assert_close(pp.history_denormalize(xn, stats), x)
+        xn.sum().backward()
+        self.assertTrue(torch.isfinite(x.grad).all().item())
+
+    def test_history_normalize_missing_values(self):
+        """Only valid points contribute to the weighted statistics, and NaNs keep their locations."""
+        pp = self._make_pp_exponential(n_history=1)
+        x = torch.full((1, 2, 2, self.H, self.W), 2.0)
+        x[:, 1, 0] = 6.0
+        x[:, 1, 0, -1] = torch.nan
+        x[:, :, 1] = torch.nan
+        x.requires_grad_()
+
+        # Channel zero has two distinct values, each weighted by its time and the area it covers.
+        norm = pp.history_normalization
+        first, last = norm.history_normalization_weights.flatten()
+        quad_weight = norm.quadrature.quad_weight.to(x.dtype)
+        last_weight = last * quad_weight[..., :-1, :].sum() / quad_weight.sum()
+        last_fraction = last_weight / (first + last_weight)
+        stats = pp.compute_history_stats(x)
+        mean = 2.0 + 4.0 * last_fraction
+        torch.testing.assert_close(stats.mean[0, 0, :, 0, 0], torch.stack([mean, first.new_zeros(())]))
+        std = torch.sqrt(16.0 * last_fraction * (1.0 - last_fraction))
+        torch.testing.assert_close(stats.std[0, 0, :, 0, 0], torch.stack([std, first.new_ones(())]))
+
+        xn = pp.history_normalize(x, stats)
+        xr = pp.history_denormalize(xn, stats)
+        self.assertTrue(torch.equal(torch.isnan(xn), torch.isnan(x)))
+        torch.testing.assert_close(xr, x, equal_nan=True)
+        (xn.nan_to_num().sum() + xr.nan_to_num().sum()).backward()
+        self.assertTrue(torch.isfinite(x.grad).all().item())
+        self.assertTrue((x.grad[torch.isnan(x)] == 0.0).all().item())
+
     def test_compute_history_stats_mean_is_finite(self):
         """The mean contains no NaN or Inf."""
         pp = self._make_pp_mean(n_history=1)

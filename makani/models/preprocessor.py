@@ -24,6 +24,7 @@ from makani.distributed.mappings import copy_to_parallel_region
 from makani.models.preprocessor_helpers import get_bias_correction, get_static_features
 from makani.data.batch import ZENITH
 from makani.data.grid_types import DEFAULT_GRID_TYPE
+from makani.data.missing_data import fill_missing, missing_values, missing_weights
 
 
 def model_dynamic_features(params):
@@ -119,8 +120,10 @@ class HistoryNormalization(nn.Module):
         * ``"timediff"`` -- statistics of the *differences* between consecutive
           time steps, characterizing the tendency rather than the state.
         * anything else (e.g. ``"exponential"``) -- a weighted mean and standard
-          deviation over the history window, using
-          ``history_normalization_weights``.
+          deviation over the valid points of the history window, using
+          ``history_normalization_weights``. The standard deviation is floored
+          at ``history_eps``. A channel with no valid weight uses zero mean
+          and unit scale.
 
         Parameters
         ----------
@@ -156,19 +159,22 @@ class HistoryNormalization(nn.Module):
 
             return HistoryStats(diff_mean=diff_mean, diff_var=copy_to_parallel_region(diff_var, "spatial"))
 
-        # quadrature reduces (H, W) -> (B, T, C); the weighted sum over T -> (B, 1, C)
-        mean = torch.sum(self.quadrature(x * self.history_normalization_weights), dim=1, keepdim=True)
-        b_, _, c_ = mean.shape
-        mean = copy_to_parallel_region(mean.reshape(b_, 1, c_, 1, 1), "spatial")
+        # Normalize by the valid weight over the whole window and grid, including all spatial ranks.
+        missing = missing_values(x)
+        weights = self.history_normalization_weights.to(torch.promote_types(x.dtype, torch.float32))
+        weight_sum = torch.sum(self.quadrature(missing_weights(missing) * weights), dim=1, keepdim=True)
+        has_valid = weight_sum > 0.0
+        divisor = torch.where(has_valid, weight_sum, 1.0)
 
-        std = torch.sum(
-            self.quadrature(torch.square(x - mean) * self.history_normalization_weights),
-            dim=1,
-            keepdim=True,
-        )
-        std = torch.sqrt(std.reshape(b_, 1, c_, 1, 1))
+        weighted_sum = torch.sum(self.quadrature(fill_missing(x, 0.0, missing) * weights), dim=1, keepdim=True)
+        mean = copy_to_parallel_region((weighted_sum / divisor)[..., None, None], "spatial")
 
-        return HistoryStats(mean=mean, std=copy_to_parallel_region(std, "spatial"))
+        centered = fill_missing(x - mean, 0.0, missing)
+        var = torch.sum(self.quadrature(centered.square() * weights), dim=1, keepdim=True) / divisor
+        # Clamp before taking the square root so its gradient is finite at zero variance.
+        std = torch.where(has_valid, torch.sqrt(var.clamp_min(self.history_eps**2)), 1.0)
+
+        return HistoryStats(mean=mean, std=copy_to_parallel_region(std[..., None, None], "spatial"))
 
     def _check_history_stats(self, x, caller: str, stats: HistoryStats):
         # the batch is the only dimension of the statistics that is not a broadcast singleton
@@ -191,7 +197,8 @@ class HistoryNormalization(nn.Module):
         Normalize a tensor with the history statistics.
 
         A no-op in the ``"none"`` and ``"timediff"`` modes, which do not define
-        a state-space normalization.
+        a state-space normalization. Missing values are preserved so they can
+        be imputed by the model.
 
         Parameters
         ----------
@@ -217,7 +224,10 @@ class HistoryNormalization(nn.Module):
 
         mean, std = self._history_stats(x, target, stats)
 
-        return (x - mean) / std
+        # Keep missing points out of the gradient of the scale as well as out of the statistics.
+        missing = missing_values(x)
+        centered = fill_missing(x - mean, 0.0, missing)
+        return fill_missing(centered / std, torch.nan, missing)
 
     def denormalize(self, xn, stats: HistoryStats, target=False):
         r"""
@@ -248,7 +258,9 @@ class HistoryNormalization(nn.Module):
 
         mean, std = self._history_stats(xn, target, stats)
 
-        return xn * std + mean
+        missing = missing_values(xn)
+        x = fill_missing(xn, 0.0, missing) * std + mean
+        return fill_missing(x, torch.nan, missing)
 
     def _history_stats(self, x, target, stats):
         # (B, 1, C, 1, 1), broadcast over time and grid
