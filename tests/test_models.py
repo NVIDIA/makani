@@ -396,7 +396,7 @@ class TestBigSkipWithHistory(unittest.TestCase):
     def _network(self, nettype, n_history):
         from makani.data.features import get_auxiliary_channels
 
-        num_channels = len(self._CHANNEL_NAMES)
+        num_channels = len(self.params.channel_names)
         self.params.nettype = nettype
         self.params.n_history = n_history
         self.params.aux_channel_names = get_auxiliary_channels(**self.params.to_dict())
@@ -409,10 +409,16 @@ class TestBigSkipWithHistory(unittest.TestCase):
         model = model_registry.get_model(self.params)
         return next(m for m in model.modules() if hasattr(m, "big_skip") and m.big_skip)
 
-    @parameterized.expand([(nettype, n_history) for nettype in ("FCN3.1", "SNO") for n_history in (0, 1, 2)])
-    def test_skip_adds_the_latest_state(self, nettype, n_history):
+    @parameterized.expand(
+        [(nettype, n_history) for nettype in ("FCN3.1", "SNO") for n_history in (0, 1, 2)]
+        # The encoder groups surface channels first, while the skip follows the original channel order.
+        + [("FCN3.1", 2, ["u10m", "z500", "t500", "v10m", "z850", "t850"])]
+    )
+    def test_skip_adds_the_latest_state(self, nettype, n_history, channel_names=None):
+        if channel_names is not None:
+            self.params.channel_names = channel_names
         net = self._network(nettype, n_history)
-        num_channels = len(self._CHANNEL_NAMES)
+        num_channels = len(self.params.channel_names)
         batch, nlat, nlon = 2, self.params.img_shape_x, self.params.img_shape_y
 
         # without the decoder, the output is the skipped state
