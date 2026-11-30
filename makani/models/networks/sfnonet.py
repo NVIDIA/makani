@@ -29,6 +29,7 @@ from makani.models.common.pointwise_conv import PointwiseConv2d
 
 # import global convolution and non-linear spectral layers
 from makani.models.common import SpectralConv, SpectralAttention, spectral_conv_s2
+from makani.models.common.spectral_convolution import inverse_spectral_transform
 
 # get spectral transforms from torch_harmonics
 import torch_harmonics as th
@@ -979,7 +980,7 @@ class SphericalFourierNeuralOperatorNet(nn.Module):
                 with amp.autocast(device_type=residual.device.type, enabled=False):
                     residual = self.trans_down(residual)
                     residual = residual.contiguous()
-                    residual = self.itrans_up(residual)
+                    residual = inverse_spectral_transform(residual, self.trans_down, self.itrans_up)
                 residual = residual.to(dtype=xtype)
             else:
                 # only take the predicted channels
