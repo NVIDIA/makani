@@ -874,8 +874,8 @@ class AtmoSphericNeuralOperatorNet31(nn.Module):
         # account for the history offset in the static aux channels, the land-sea mask among them
         stat_aux_chans = [c + n_history * n_dyn_chans for c in stat_aux_chans]
         lsml_chans = [c + n_history * n_dyn_chans for c in lsml_chans]
-        # the big skip adds the latest state of the window, which is stacked oldest first
-        pred_chans_in = [c + n_history * n_dyn_chans for c in surf_chans + atmo_chans]
+        # the big skip adds the latest state of the window in the original channel order
+        pred_chans_in = [c + n_history * n_dyn_chans for c in range(len(channel_names))]
 
         self.register_buffer("atmo_channels_in", torch.tensor(atmo_chans_in, dtype=torch.long), persistent=False)
         self.register_buffer("atmo_channels_out", torch.tensor(atmo_chans, dtype=torch.long), persistent=False)
