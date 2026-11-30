@@ -15,6 +15,7 @@
 
 import contextlib
 import os
+from functools import partial
 
 import torch
 import torch.nn as nn
@@ -27,7 +28,7 @@ from makani.models.model_input import (
     ModelInput,
     takes_model_input,
 )
-from makani.models.preprocessor import Preprocessor2D
+from makani.models.preprocessor import HistoryStats, Preprocessor2D
 from makani.models.constraints import SoftClip
 from makani.data.data_helpers import get_data_normalization
 from makani.models.noise.controller import NoiseController
@@ -109,8 +110,11 @@ class StepWrapper(nn.Module):
     the window if ``input_soft_clip`` is set (see :func:`make_input_clip`), the
     history normalization of the window, the assembly of the network input, a
     :class:`~makani.models.model_input.ModelInput`, the model forward, bias
-    correction, and the history denormalization of the output. A network that
-    declares ``takes_model_input = True`` gets the
+    correction, and the history denormalization of the output. When a network
+    declares ``has_output_constraints``, it accepts an ``output_transform``
+    callback and calls it on its prediction before applying those constraints.
+    The stepper uses it to apply the bias correction and undo history normalization
+    at that boundary. A network that declares ``takes_model_input = True`` gets the
     :class:`~makani.models.model_input.ModelInput` itself; any other network
     gets the channel stack the
     :class:`~makani.models.model_input.FlatInputAdapter` packs from it.
@@ -249,7 +253,7 @@ class StepWrapper(nn.Module):
             static=pp.get_static_features(),
         )
 
-    def _network(self, model_input: ModelInput, use_checkpoint: bool = False, method=None):
+    def _network(self, model_input: ModelInput, use_checkpoint: bool = False, method=None, **kwargs):
         # the network on its input, packed for a flat network; the packing, and the draw of the input noise in it,
         # stay outside the checkpoint below
         args = (model_input,) if takes_model_input(self.model) else self.input_adapter.pack(model_input)
@@ -260,16 +264,16 @@ class StepWrapper(nn.Module):
             # preserve_rng_state=True; private-generator modules are rejected up front by
             # _assert_checkpoint_safe.
             if (method is None) and self._network_noise():
-                return self._checkpoint_with_noise(*args)
-            return checkpoint(fn, *args, use_reentrant=False, preserve_rng_state=True)
-        return fn(*args)
+                return self._checkpoint_with_noise(*args, **kwargs)
+            return checkpoint(fn, *args, use_reentrant=False, preserve_rng_state=True, **kwargs)
+        return fn(*args, **kwargs)
 
     def _network_noise(self):
         # the noise processes the network draws from itself
         return [name for name in self.noise if name.startswith("model.")]
 
     @torch.compiler.disable
-    def _checkpoint_with_noise(self, *args):
+    def _checkpoint_with_noise(self, *args, **kwargs):
         # The noise the network draws itself is drawn again in the recompute, from the state of this step, which
         # the rollout has advanced by then: the recompute context of the checkpoint draws from that state itself,
         # graph included. Dynamo cannot trace a checkpoint with a context of its own, so this runs eagerly, around
@@ -282,12 +286,26 @@ class StepWrapper(nn.Module):
             use_reentrant=False,
             preserve_rng_state=True,
             context_fn=lambda: (contextlib.nullcontext(), self.noise.drawing_from(states)),
+            **kwargs,
         )
+
+    def _denormalize_constrained_output(self, pred, stats: HistoryStats, channel_indices=None):
+        # Use the statistics and bias correction for the channels emitted by the backbone.
+        if channel_indices is not None:
+            stats = HistoryStats(mean=stats.mean[:, :, channel_indices], std=stats.std[:, :, channel_indices])
+        pred = self.preprocessor.correct_bias(pred, channel_indices=channel_indices).unsqueeze(1)
+        return self.preprocessor.history_denormalize(pred, target=True, stats=stats).squeeze(1)
 
     def _predict_window(self, inp, dynamic_features, use_checkpoint: bool = False):
         pp = self.preprocessor
 
         model_input = self._model_input(inp, dynamic_features)
+        if pp.history_normalization_mode not in ("none", "timediff") and getattr(
+            self.model, "has_output_constraints", False
+        ):
+            transform = partial(self._denormalize_constrained_output, stats=model_input.stats)
+            return self._network(model_input, use_checkpoint, output_transform=transform).unsqueeze(1)
+
         predn = self._network(model_input, use_checkpoint)
 
         # the network predicts one step as a flat channel stack; give it its time axis back

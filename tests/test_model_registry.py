@@ -14,6 +14,7 @@
 # limitations under the License.
 
 import importlib
+import math
 import os
 import sys
 import tempfile
@@ -25,6 +26,7 @@ import torch
 import torch.nn as nn
 
 from makani.models import model_registry
+from makani.models.constants import Q_CORRECTION_MOIST_AIR, R_DRY_AIR
 from makani.models.parametrizations import ConstraintsWrapper
 
 from .testutils import get_default_parameters, NUM_CHANNELS
@@ -157,21 +159,67 @@ class TestModelRegistry(unittest.TestCase):
         clamped = self.params.channel_names[1]
         self.params.constraints = [{"type": "nonnegative", "options": {"mode": "silu", "names_to_clamp": [clamped]}}]
 
-        cwrap = model_registry.get_model(self.params).model
+        model = model_registry.get_model(self.params).eval()
+        cwrap = model.model
 
         self.assertIsInstance(cwrap, ConstraintsWrapper)
         self.assertEqual(type(cwrap.model).__name__, "RecordingNet")
         self.assertEqual(cwrap.model.kwargs["out_chans"], NUM_CHANNELS)
 
         # in physical units, the clamped channel comes out nonnegative, and the others as they went in
-        cwrap.eval()
         x = torch.full((1, NUM_CHANNELS, 4, 8), -10.0)
         with torch.no_grad():
             out = cwrap(x)
+            torch.testing.assert_close(model.predict(x.unsqueeze(1), {}), out.unsqueeze(1), atol=0, rtol=0)
         physical = out * torch.from_numpy(stds).float() + torch.from_numpy(means).float()
         self.assertTrue(torch.all(physical[:, 1] >= 0.0))
         others = [c for c in range(NUM_CHANNELS) if c != 1]
         self.assertTrue(torch.equal(out[:, others], x[:, others]))
+
+    def _prediction_from_history(self, first, step):
+        self.params.n_history = 1
+        self.params.history_normalization_mode = "mean"
+        self.params.N_in_channels = 2 * len(first)
+        shape = (self.params.img_shape_x_resampled, self.params.img_shape_y_resampled)
+        # RecordingNet returns channels of the first frame, each one standard deviation below its mean.
+        window = torch.stack([first, first + 2 * step]).reshape(1, 2, -1, 1, 1).expand(1, 2, -1, *shape)
+        return model_registry.get_model(self.params).eval().predict(window, {})
+
+    def test_nonnegative_constraint_after_history_denormalization(self):
+        bias, scale = (torch.from_numpy(stat).flatten().float() for stat in self._set_zscore())
+        clamped = self.params.channel_names[1]
+        self.params.constraints = [{"type": "nonnegative", "options": {"names_to_clamp": [clamped]}}]
+        first = torch.full((NUM_CHANNELS,), -2.0)
+        pred = self._prediction_from_history(first, torch.arange(1.0, NUM_CHANNELS + 1))
+        expected = first * scale + bias
+        expected[1] = 0.0
+        out = pred * scale.reshape(1, 1, -1, 1, 1) + bias.reshape(1, 1, -1, 1, 1)
+        torch.testing.assert_close(out, expected.reshape(1, 1, -1, 1, 1).expand_as(out))
+
+    def test_hydrostatic_constraint_denormalizes_the_reduced_channels(self):
+        names = ["z500", "q850", "t500", "u10m", "z850", "q500", "t850"]
+        self.params.channel_names = names
+        self.params.in_channels = self.params.out_channels = list(range(len(names)))
+        self.params.N_out_channels = len(names)
+        self.params.normalization = "zscore"
+        bias = torch.tensor([50000.0, 0.001, 260.0, 5.0, 12000.0, 0.001, 280.0])
+        scale = torch.tensor([2000.0, 0.002, 10.0, 3.0, 500.0, 0.001, 20.0])
+        self.params.global_means_path = self._save("means.npy", bias.numpy().reshape(1, -1, 1, 1))
+        self.params.global_stds_path = self._save("stds.npy", scale.numpy().reshape(1, -1, 1, 1))
+        self.params.constraints = [
+            {"type": "nonnegative", "options": {"names_to_clamp": ["q850"]}},
+            {"type": "hydrostatic_balance", "options": {"use_moist_air_formula": True}},
+        ]
+
+        # The clamp sets q850 to zero before hydrostatic reconstruction of t500.
+        z850, t850, t500, q500 = 13000.0, 290.0, 255.0, 0.002
+        thickness = 0.5 * R_DRY_AIR * math.log(850 / 500)
+        z500 = z850 + thickness * (t850 + t500 * (1.0 + Q_CORRECTION_MOIST_AIR * q500))
+        first = torch.tensor([z500, -0.001, 230.0, 8.0, z850, q500, t850])
+        pred = self._prediction_from_history((first - bias) / scale, torch.arange(1.0, len(names) + 1))
+        out = pred * scale.reshape(1, 1, -1, 1, 1) + bias.reshape(1, 1, -1, 1, 1)
+        expected = torch.tensor([z500, 0.0, t500, 8.0, z850, q500, t850]).reshape(1, 1, -1, 1, 1)
+        torch.testing.assert_close(out, expected.expand_as(out))
 
 
 if __name__ == "__main__":

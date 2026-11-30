@@ -439,7 +439,7 @@ class Preprocessor2D(nn.Module):
         else:
             return None
 
-    def correct_bias(self, inp: torch.Tensor):
+    def correct_bias(self, inp: torch.Tensor, channel_indices=None):
         r"""
         Subtract the configured bias correction from the input.
 
@@ -449,6 +449,9 @@ class Preprocessor2D(nn.Module):
         ----------
         inp : torch.Tensor
             Input tensor; the correction must broadcast against it.
+        channel_indices : sequence of int, optional
+            Full output channel indices in the order of ``inp`` when it holds
+            a reduced prediction, as for hydrostatic reparameterization.
 
         Returns
         -------
@@ -456,5 +459,8 @@ class Preprocessor2D(nn.Module):
             The corrected tensor, same shape as ``inp``.
         """
         if hasattr(self, "bias_correction"):
-            inp = inp - self.bias_correction
+            bias = self.bias_correction
+            if channel_indices is not None and bias.shape[1] != 1:
+                bias = bias[:, channel_indices]
+            inp = inp - bias
         return inp

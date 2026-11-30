@@ -508,6 +508,25 @@ class TestClampWaterChannels(unittest.TestCase):
         )
         self.assertTrue((physical >= -1e-6).all())
 
+    @parameterized.expand([("FCN3",), ("FCN3.1",), ("SNO",)])
+    def test_water_clamp_after_history_denormalization(self, nettype):
+        self.params.nettype = nettype
+        self.params.history_normalization_mode = "mean"
+        self.params.big_skip = False
+        model = model_registry.get_model(self.params).eval()
+        shape = (1, 1, len(self._CHANNEL_NAMES), self.params.img_shape_x, self.params.img_shape_y)
+        x = torch.full(shape, -2.0)
+        x[..., ::2] -= 1.0
+        x[..., 1::2] += 1.0
+
+        with torch.no_grad():
+            for parameter in model.parameters():
+                parameter.zero_()
+            out = model.predict(x, {})
+
+        torch.testing.assert_close(out[:, :, self._WATER], torch.zeros_like(out[:, :, self._WATER]))
+        torch.testing.assert_close(out[:, :, self.dry], torch.full_like(out[:, :, self.dry], -2.0))
+
 
 class TestPanguShiftWindowMask(unittest.TestCase):
     """The attention mask of Pangu's shifted windows."""

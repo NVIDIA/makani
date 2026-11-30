@@ -1023,6 +1023,10 @@ class AtmoSphericNeuralOperatorNet(nn.Module):
             x = self.encode(x)
         return self.process(x, x_aux)
 
+    @property
+    def has_output_constraints(self) -> bool:
+        return hasattr(self, "water_clamp")
+
     def clamp_water_channels(self, x):
         """
         clamp water channes with a smooth, positive activation function
@@ -1033,7 +1037,7 @@ class AtmoSphericNeuralOperatorNet(nn.Module):
 
         return x
 
-    def forward(self, x):
+    def forward(self, x, *, output_transform=None):
         r"""
         Map an input field to the predicted output field.
 
@@ -1041,6 +1045,8 @@ class AtmoSphericNeuralOperatorNet(nn.Module):
         ----------
         x : torch.Tensor
             Input of shape ``(B, n_inp_chans, nlat, nlon)`` on the input grid.
+        output_transform : callable, optional
+            Applied to the prediction before the water clamp.
 
         Returns
         -------
@@ -1065,10 +1071,9 @@ class AtmoSphericNeuralOperatorNet(nn.Module):
         if self.big_skip:
             x = x + self.residual_transform(residual)
 
-        # apply output transform
-        x = self.clamp_water_channels(x)
-
-        return x
+        if output_transform is not None:
+            x = output_transform(x)
+        return self.clamp_water_channels(x)
 
 
 # this part exposes the model to modulus by constructing modulus Modules
