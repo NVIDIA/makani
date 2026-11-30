@@ -15,20 +15,21 @@
 
 
 from more_itertools import batched, divide
-from typing import Optional, List, Iterator, Tuple
+from typing import Optional, List, Iterator, Tuple, Sequence, Union
 import datetime as dt
 
 import torch.utils.data as tud
+from torch import Tensor
 
 
-def split_list(lst: List[int], nchunks: int) -> List[List[int]]:
+def split_list(lst: Sequence[int], nchunks: int) -> List[List[int]]:
     return [list(x) for x in list(divide(nchunks, lst))]
 
 
 class SortedIndexSampler(tud.Sampler[List[int]]):
     def __init__(
         self,
-        indices: List[int],
+        indices: Union[List[int], Tensor],
         maxind: int,
         batch_size: int,
         rollout_steps: int,
@@ -36,26 +37,26 @@ class SortedIndexSampler(tud.Sampler[List[int]]):
         incomplete_rollouts: Optional[bool] = False,
     ) -> None:
 
-        # Cap the batch size to the input length, but never below 1: ``batched(..., 0)``
-        # raises in more_itertools, so empty ``indices`` would otherwise crash here.
-        # With max(1, ...) and empty indices, batched([], 1) is an empty iterator and
-        # the loop below produces an empty schedule — the natural "no work" outcome.
-        batch_size = max(1, min(len(indices), batch_size))
-        batches = map(list, batched(indices, batch_size))
+        if isinstance(indices, Tensor):
+            indices = indices.tolist()
+
+        if not incomplete_rollouts:
+            # Filter individual ICs before batching so one short trajectory cannot drop its neighbors.
+            end = maxind - rollout_steps * rollout_dt
+            indices = [idx for idx in indices if 0 <= idx < end]
+
         self.indices = []
-        for batch in batches:
+        self.num_samples = 0
+        for batch in batched(indices, max(1, batch_size)):
             rollout = []
-            append = True
-            for s in range(0, rollout_steps + 1):
-                shift = [b + rollout_dt * s for b in batch]
-                if max(shift) >= maxind:
-                    append = False
+            for s in range(rollout_steps + 1):
+                shift = [idx + rollout_dt * s for idx in batch]
+                if incomplete_rollouts and max(shift) >= maxind:
                     break
-
                 rollout.append(shift)
-
-            if append or incomplete_rollouts:
-                self.indices += rollout
+            if rollout:
+                self.indices.extend(rollout)
+                self.num_samples += len(batch)
 
     def __len__(self) -> int:
         return len(self.indices)
@@ -95,12 +96,12 @@ def compute_inference_range(
         - ``get_index_at_time(date) -> Optional[int]`` (None if out of range)
         - ``get_time_at_index(idx) -> datetime``
         - ``dhours: int``
-        - ``start_date``, ``end_date`` (datetimes; only used in error messages)
-        - ``__len__``
+        - ``start_date``, ``end_date`` (datetimes spanning all available timestamps)
 
     Returns ``(start_index, end_index, step, resolved_start_date, resolved_end_date)``,
     where the resolved dates are the dataset's actual timestamps at the resolved
-    indices (i.e. canonical, snapped to dataset cadence).
+    indices (i.e. canonical, snapped to dataset cadence). The end index is exclusive.
+    Without an explicit end date, the range includes the dataset's last timestamp.
 
     Raises:
         IndexError: if either supplied date falls outside the dataset's coverage.
@@ -124,8 +125,10 @@ def compute_inference_range(
                 f"Error, end date {end_date} is outside the dataset range of "
                 f"{dataset.start_date} to {dataset.end_date}"
             )
+        resolved_end_date = dataset.get_time_at_index(end_index)
     else:
-        end_index = len(dataset) - 1
+        resolved_end_date = dataset.end_date
+        end_index = dataset.get_index_at_time(resolved_end_date) + 1
 
     if end_index <= start_index:
         raise ValueError(f"Error, start date {start_date} has to be strictly smaller than end date {end_date}")
@@ -138,7 +141,6 @@ def compute_inference_range(
     step = date_step // dataset.dhours
 
     resolved_start_date = dataset.get_time_at_index(start_index)
-    resolved_end_date = dataset.get_time_at_index(end_index)
 
     return start_index, end_index, step, resolved_start_date, resolved_end_date
 

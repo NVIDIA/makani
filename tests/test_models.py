@@ -356,6 +356,25 @@ class TestModelOptions(unittest.TestCase):
         self.params.operator_type = operator_type
         self._forward_backward()
 
+    def test_fno_big_skip_preserves_amplitude_across_grids(self):
+        self.params.nettype = "FNO"
+        self.params.model_grid_type = "euclidean"
+        self.params.out_shape_x, self.params.out_shape_y = 24, 54
+        self.params.big_skip = True
+        net = model_registry.get_model(self.params).model.to(self.device)
+
+        # With a zero decoder and an identity skip projection, the output is the resampled input.
+        with torch.no_grad():
+            for param in net.decoder.parameters():
+                param.zero_()
+            identity = torch.eye(self.params.N_out_channels, device=self.device)
+            net.residual_transform.weight.copy_(identity.reshape_as(net.residual_transform.weight))
+            x = torch.ones(1, self.params.N_in_channels, *net.inp_shape, device=self.device)
+            out = net(x)
+
+        expected = torch.ones(1, self.params.N_out_channels, *net.out_shape, device=self.device)
+        torch.testing.assert_close(out, expected)
+
     @parameterized.expand(
         [
             (nettype, model_grid_type, sht_grid_type)

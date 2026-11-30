@@ -29,9 +29,42 @@ from makani.models.common.contractions import (
     compl_exp_mul2d_fwd,
     compl_exp_muladd2d_fwd,
 )
+from makani.models.common.fft import InverseRealFFT2, RealFFT2
+from makani.models.common.distributed.fft import DistributedInverseRealFFT2, DistributedRealFFT2
 
 import torch_harmonics as th
 import torch_harmonics.distributed as thd
+
+
+def inverse_spectral_transform(coeffs, forward_transform, inverse_transform):
+    """Synthesize on the target grid, correcting planar FFT normalization and longitude Nyquist multiplicity."""
+    scale = 1.0
+    if isinstance(forward_transform, (RealFFT2, DistributedRealFFT2)) and isinstance(
+        inverse_transform, (InverseRealFFT2, DistributedInverseRealFFT2)
+    ):
+        nlon_in = forward_transform.nlon
+        nlon_out = inverse_transform.nlon
+        nlon_min = min(nlon_in, nlon_out)
+        if nlon_in != nlon_out and nlon_min % 2 == 0:
+            # The smaller grid counts its longitude Nyquist bin once, while the larger grid counts it twice.
+            m = nlon_min // 2
+            if isinstance(inverse_transform, DistributedInverseRealFFT2):
+                m -= sum(inverse_transform.m_shapes[: inverse_transform.comm_rank_w])
+            if 0 <= m < coeffs.shape[-1]:
+                factor = 0.5 if nlon_in < nlon_out else 2.0
+                order = torch.arange(coeffs.shape[-1], device=coeffs.device)
+                coeffs = coeffs * torch.where(order == m, factor, 1.0).to(dtype=coeffs.real.dtype)
+
+        n_in = forward_transform.nlat * nlon_in
+        n_out = inverse_transform.nlat * nlon_out
+        # A fixed Fourier mode has coefficients proportional to sqrt(n_in) under norm="ortho".
+        # The inverse divides by sqrt(n_out), so compensate in grid space before casting or adding a bias.
+        scale = math.sqrt(n_out / n_in)
+
+    x = inverse_transform(coeffs)
+    if scale != 1.0:
+        x = x * scale
+    return x
 
 
 def spectral_conv_s2(
@@ -291,7 +324,8 @@ class SpectralConv(nn.Module):
             # type, so the kernel signature fails with KeyError: 'complex64'.
             x = self.forward_transform(x)
             if self.scale_residual:
-                residual = self.inverse_transform(x).to(dtype=dtype)
+                residual = inverse_spectral_transform(x, self.forward_transform, self.inverse_transform)
+                residual = residual.to(dtype=dtype)
 
         B, C, H, W = x.shape
         x = x.reshape(B, self.num_groups, C // self.num_groups, H, W)
@@ -301,7 +335,7 @@ class SpectralConv(nn.Module):
         x = torch.view_as_complex(torch.view_as_real(xp).reshape(B, self.out_channels, H, W, 2).contiguous())
 
         with amp.autocast(device_type=x.device.type, enabled=False):
-            x = self.inverse_transform(x)
+            x = inverse_spectral_transform(x, self.forward_transform, self.inverse_transform)
 
         x = x.to(dtype=dtype)
 
@@ -539,7 +573,7 @@ class SpectralAttention(nn.Module):
             x = x.to(torch.float32)
             x = self.forward_transform(x)
             if self.scale_residual:
-                residual = self.inverse_transform(x)
+                residual = inverse_spectral_transform(x, self.forward_transform, self.inverse_transform)
 
         # convert back. Only the residual is cast here: x still holds the complex
         # spectral coefficients that forward_mlp consumes, so casting it to the (real)
@@ -553,7 +587,7 @@ class SpectralAttention(nn.Module):
 
         # BWD transform: the coefficients are complex and stay so, only the real output is cast below
         with amp.autocast(device_type=x.device.type, enabled=False):
-            x = self.inverse_transform(x)
+            x = inverse_spectral_transform(x, self.forward_transform, self.inverse_transform)
 
         # convert back
         x = x.to(dtype=dtype)

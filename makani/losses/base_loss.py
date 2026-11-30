@@ -266,6 +266,22 @@ class LossType(object):
     Probabilistic = 2
 
 
+def root_with_zero_grad(power: torch.Tensor, p: float = 2.0) -> torch.Tensor:
+    """Take the p-th root of a norm's power, choosing zero gradient at zero power.
+
+    For ``p > 1``, evaluate the root at one where the power vanishes so its
+    backward stays finite, then return exact zeros at those entries. Every
+    nonzero power keeps its usual root and derivative.
+    """
+    if p <= 1.0:
+        root = power.pow(1.0 / p)
+    else:
+        zero = power == 0.0
+        safe_power = torch.where(zero, 1.0, power)
+        root = torch.where(zero, 0.0, safe_power.pow(1.0 / p))
+    return root
+
+
 def clamped_sqrt(power: torch.Tensor) -> torch.Tensor:
     """
     The norm of a power, ``sqrt(power)``, with the power clamped to the smallest positive number of its dtype.

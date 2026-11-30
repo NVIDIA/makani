@@ -17,7 +17,7 @@ from typing import Optional, Tuple, List
 
 import torch
 
-from makani.losses.base_loss import SpectralBaseLoss
+from makani.losses.base_loss import SpectralBaseLoss, root_with_zero_grad
 
 # distributed stuff
 from makani.distributed import comm
@@ -77,7 +77,7 @@ class SpectralH1Loss(SpectralBaseLoss):
         h1_norm2 = self._h1_norm2(prd - tar, wgt)
 
         if not self.squared:
-            h1_norm2 = torch.sqrt(h1_norm2)
+            h1_norm2 = root_with_zero_grad(h1_norm2)
 
         return h1_norm2
 
@@ -86,8 +86,8 @@ class SpectralH1Loss(SpectralBaseLoss):
         tar_h1_norm2 = self._h1_norm2(tar, wgt)
 
         if not self.squared:
-            diff_norms = torch.sqrt(h1_norm2)
-            tar_norms = torch.sqrt(tar_h1_norm2)
+            diff_norms = root_with_zero_grad(h1_norm2)
+            tar_norms = root_with_zero_grad(tar_h1_norm2)
         else:
             diff_norms = h1_norm2
             tar_norms = tar_h1_norm2

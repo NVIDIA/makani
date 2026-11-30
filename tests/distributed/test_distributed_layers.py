@@ -275,6 +275,28 @@ class TestDistributedLayers(unittest.TestCase):
                 )
             )
 
+    @parameterized.expand([("down", (18, 31), (8, 12)), ("up", (8, 12), (18, 31))])
+    def test_distributed_fft_preserves_longitude_nyquist_amplitude(self, _name, inp_shape, out_shape):
+        from makani.models.common import SpectralConv
+        from makani.models.common.distributed.fft import DistributedRealFFT2, DistributedInverseRealFFT2
+
+        forward = DistributedRealFFT2(make_grid(inp_shape, "euclidean"), lmax=5, mmax=7)
+        inverse = DistributedInverseRealFFT2(make_grid(out_shape, "euclidean"), lmax=5, mmax=7)
+        channels = max(self.grid_size_h, self.grid_size_w)
+        conv = SpectralConv(forward, inverse, channels, channels, num_groups=channels).to(self.device)
+        with torch.no_grad():
+            conv.weight.fill_(1.0)
+
+        def field(shape):
+            h, w = shape
+            phase = (2.0 * torch.pi * 6 / w) * torch.arange(w, dtype=torch.float64, device=self.device)
+            return phase.cos().float().expand(1, channels, h, w).contiguous()
+
+        out, residual = conv(self._split_helper(field(inp_shape)))
+        expected = self._split_helper(field(out_shape))
+        torch.testing.assert_close(out, expected)
+        torch.testing.assert_close(residual, expected)
+
     @parameterized.expand(
         [
             # nlat_in, nlon_in, nlat_out, nlon_out, lmax, mmax, batch_size, num_chan, tol

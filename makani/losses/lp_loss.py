@@ -17,7 +17,7 @@ from typing import Optional, Tuple, List
 
 import torch
 
-from makani.losses.base_loss import GeometricBaseLoss, SpectralBaseLoss
+from makani.losses.base_loss import GeometricBaseLoss, SpectralBaseLoss, root_with_zero_grad
 
 
 class GeometricLpLoss(GeometricBaseLoss):
@@ -64,7 +64,7 @@ class GeometricLpLoss(GeometricBaseLoss):
         all_norms = all_norms.reshape(num_examples, -1)
 
         if not self.squared:
-            all_norms = all_norms.pow(1.0 / self.p)
+            all_norms = root_with_zero_grad(all_norms, self.p)
 
         return all_norms
 
@@ -93,7 +93,7 @@ class GeometricLpLoss(GeometricBaseLoss):
         all_norms = diff_norms / (tar_norms + self.eps)
 
         if not self.squared:
-            all_norms = all_norms.pow(1.0 / self.p)
+            all_norms = root_with_zero_grad(all_norms, self.p)
 
         return all_norms
 
@@ -149,7 +149,7 @@ class SpectralLpLoss(SpectralBaseLoss):
 
         # take p-th root unless squared is True
         if not self.squared:
-            normp = normp.pow(1.0 / self.p)
+            normp = root_with_zero_grad(normp, self.p)
 
         return normp
 
@@ -159,8 +159,8 @@ class SpectralLpLoss(SpectralBaseLoss):
 
         # take p-th root unless squared is True
         if not self.squared:
-            diff_norms = normp.pow(1.0 / self.p)
-            tar_norms = tar_normp.pow(1.0 / self.p)
+            diff_norms = root_with_zero_grad(normp, self.p)
+            tar_norms = root_with_zero_grad(tar_normp, self.p)
         else:
             diff_norms = normp
             tar_norms = tar_normp

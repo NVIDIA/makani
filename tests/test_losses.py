@@ -342,6 +342,29 @@ class TestLossCommon(unittest.TestCase):
             compare_tensors(f"{name} zero", loss, torch.zeros_like(loss), atol=1e-4, verbose=verbose),
         )
 
+    @parameterized.expand(
+        [(name, relative) for name in ("geometric_l2", "spectral_l2", "spectral_h1") for relative in (False, True)]
+    )
+    def test_unsquared_norm_gradient_at_zero_error(self, name, relative):
+        """An exact match has zero loss and gradient even alongside nonzero errors in the same batch."""
+        fn = self._make(name)
+        fn.relative = relative
+        prd, tar = self._make_prd_tar(name)
+        tar[0, :2] = 0.0
+        prd[0, 0] = 0.0
+        prd[0, 1] *= 1.0e-8
+        prd.requires_grad_()
+        tar.requires_grad_()
+
+        loss = fn(prd, tar)
+        self.assertEqual(loss[0, 0].item(), 0.0)
+        self.assertGreater(loss[0, 1].item(), 0.0)
+
+        loss.sum().backward()
+        for grad in (prd.grad, tar.grad):
+            self.assertTrue(torch.isfinite(grad).all())
+            self.assertEqual(torch.count_nonzero(grad[0, 0]).item(), 0)
+
     @parameterized.expand(_COMMON_BATCHSIZE)
     def test_batchsize_independence(self, name, verbose=False):
         """The loss for sample [0] computed alone must equal loss[0] in a full batch."""
