@@ -381,8 +381,6 @@ class TestModelOptions(unittest.TestCase):
             for nettype in ("SFNO", "SNO", "FCN3")
             for model_grid_type, sht_grid_type in (("lobatto", "legendre-gauss"), ("fejer1", "fejer1"))
         ]
-        # FCN3.1 keeps the band limit of its input grid in the processor, which on a Lobatto input is about
-        # nlat, more than its coarser processor grid recovers
         + [("FCN3.1", "fejer1", "fejer1"), ("FCN3.1", "trapezoidal", "legendre-gauss")]
     )
     def test_any_regular_grid(self, nettype, model_grid_type, sht_grid_type):
@@ -392,6 +390,53 @@ class TestModelOptions(unittest.TestCase):
         self.params.model_grid_type = model_grid_type
         self.params.sht_grid_type = sht_grid_type
         self._forward_backward()
+
+    def _assert_sht_cutoff(self, net, expected_modes):
+        names = ("trans_down", "itrans_up", "trans", "itrans") if self.params.nettype == "SFNO" else ("sht", "isht")
+        for name in names:
+            with self.subTest(transform=name):
+                transform = getattr(net, name)
+                self.assertEqual((transform.lmax, transform.mmax), expected_modes)
+
+    @parameterized.expand(
+        [(nettype, "equiangular", "lobatto", 8, (3, 3)) for nettype in ("SFNO", "SNO", "FCN3")]
+        + [
+            ("FCN3.1", "lobatto", "legendre-gauss", 8, (4, 4)),
+            ("SFNO", "lobatto", "legendre-gauss", 1, (35, 35)),
+        ]
+    )
+    def test_automatic_sht_cutoff(self, nettype, model_grid_type, sht_grid_type, scale_factor, expected_modes):
+        self.params.nettype = nettype
+        self.params.model_grid_type = model_grid_type
+        self.params.sht_grid_type = sht_grid_type
+        self.params.scale_factor = scale_factor
+        self._assert_sht_cutoff(self._forward_backward().model, expected_modes)
+
+    @parameterized.expand([("SFNO",), ("SNO",), ("FCN3",), ("FCN3.1",)])
+    def test_sht_cutoff_compatibility(self, nettype):
+        self.params.nettype = nettype
+        self.params.sht_grid_type = "equiangular"
+        with self.subTest(cutoff="automatic legacy"):
+            with self.assertWarnsRegex(UserWarning, "max_recoverable_degree"):
+                net = model_registry.get_model(self.params).model
+            self._assert_sht_cutoff(net, (4, 4))
+
+        if nettype == "FCN3.1":
+            self.params.lmax = 5
+            explicit_modes = (5, 5)
+        else:
+            self.params.max_modes = explicit_modes = (5, 3)
+
+        self.params.sht_grid_type = "fejer1"
+        with self.subTest(cutoff="explicit legacy"):
+            with self.assertWarnsRegex(UserWarning, "max_recoverable_degree"):
+                net = model_registry.get_model(self.params).model
+            self._assert_sht_cutoff(net, explicit_modes)
+
+        self.params.sht_grid_type = "lobatto"
+        with self.subTest(cutoff="explicit outside Lobatto recovery"):
+            with self.assertRaisesRegex(ValueError, "lmax=5.*max_recoverable_degree=3"):
+                model_registry.get_model(self.params)
 
 
 class TestBigSkipWithHistory(unittest.TestCase):

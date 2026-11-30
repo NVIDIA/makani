@@ -142,6 +142,15 @@ def spherical_bandlimit(grid) -> int:
     return min(grid.default_sht_degree - 1, grid.nlon // 2)
 
 
+def cap_sht_analysis_degree(lmax: int, *grids: th.RegularGridS2) -> int:
+    """Cap an automatic cutoff on grids that reject oversized forward SHTs."""
+    for grid in grids:
+        # torch-harmonics allows legacy direct quadrature above the recovery limit on other regular grids.
+        if grid.grid_type in ("legendre-gauss", "lobatto"):
+            lmax = min(lmax, grid.max_recoverable_degree)
+    return lmax
+
+
 class GridConverter(torch.nn.Module):
     r"""
     Moves fields from the latitudes of the data to those of the model's grid.

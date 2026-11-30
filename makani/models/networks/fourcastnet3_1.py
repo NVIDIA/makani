@@ -33,7 +33,7 @@ from makani.models.common import (
 )
 from makani.data.features import get_water_channels, get_channel_groups
 from makani.models.constraints import NonNegativeConstraint
-from makani.utils.grids import spherical_bandlimit
+from makani.utils.grids import cap_sht_analysis_degree, spherical_bandlimit
 
 # get spectral transforms and spherical convolutions from torch_harmonics
 import torch_harmonics as th
@@ -810,6 +810,7 @@ class AtmoSphericNeuralOperatorNet31(nn.Module):
         if lmax is None:
             lmax = spherical_bandlimit(self.inp_grid)
             lmax = int(lmax * hard_thresholding_fraction)
+            lmax = cap_sht_analysis_degree(lmax, self.internal_grid)
         self.lmax = lmax
 
         sht_handle = th.RealSHT

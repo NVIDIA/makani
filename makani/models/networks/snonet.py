@@ -36,7 +36,7 @@ from makani.models.common.norm_layers import get_norm_layer_handle
 
 # more distributed stuff
 from makani.distributed import comm
-from makani.utils.grids import sht_grid
+from makani.utils.grids import cap_sht_analysis_degree, sht_grid
 
 
 # heuristic for finding theta_cutoff
@@ -768,6 +768,7 @@ class SphericalNeuralOperatorNet(nn.Module):
             modes_lat, modes_lon = max_modes
         else:
             modes_lat = int(self.h * hard_thresholding_fraction)
+            modes_lat = cap_sht_analysis_degree(modes_lat, self.internal_grid)
             modes_lon = int((self.w // 2 + 1) * hard_thresholding_fraction)
 
         # orders m >= lmax carry no spherical harmonic (m <= l < lmax), and torch-harmonics
