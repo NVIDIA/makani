@@ -38,6 +38,7 @@ from makani.data.data_loader_multifiles import MultifilesDataset
 from makani.data.batch import INPUT, INPUT_TIMESTAMP, TARGET, TARGET_TIMESTAMP
 from makani.data.rollout import Rollout
 from makani.utils.functions import expand_ensemble
+from makani.inference.helpers import SortedIndexSampler
 from makani.inference.inferencer import Inferencer
 
 sys.path.append(os.path.dirname(os.path.dirname(__file__)))
@@ -213,7 +214,10 @@ class TestInferencerRollout(_InferencerTestCase):
 
         buffer, metrics = _RecordingBuffer(), _RecordingMetrics()
         inferencer.model.noise.set_rng(reset=True, seed=_NOISE_SEED)
-        inferencer._inference_indexlist(_INDICES, _ROLLOUT_STEPS, _BATCH_SIZE, metrics=metrics, rollout_buffer=buffer)
+        sampler = SortedIndexSampler(
+            _INDICES, inferencer._inference_window_limit(), _BATCH_SIZE, _ROLLOUT_STEPS, params.dt
+        )
+        inferencer._inference_indexlist(sampler, _ROLLOUT_STEPS, metrics=metrics, rollout_buffer=buffer)
 
         references = self._reference(inferencer, ensemble_size)
 
@@ -331,6 +335,48 @@ class TestInferencerScoring(_InferencerTestCase):
         expected = torch.as_tensor(expected, dtype=torch.float64)
         atol = 1e-6 * max(expected.abs().max().item(), 1.0)
         self.assertTrue(torch.allclose(actual, expected, rtol=rtol, atol=atol), msg)
+
+    def test_inference_indexlist_only_writes_complete_rollouts(self):
+        params = self._params(1, 1, None, False)
+        params.inf_data_path = self.train_path  # 2017 and 2018 in separate files
+        inferencer = Inferencer(params, world_rank=0, device="cpu")
+        dataset = inferencer.valid_dataset
+        rollout_steps = 2
+        history_offset = dataset.n_history * dataset.dt
+        new_year = dataset.get_index_at_time(get_date_from_string("2018-01-01T00:00:00"))
+        cross_year = new_year - history_offset - dataset.dt
+        last_complete = dataset.n_samples_total - 1 - history_offset - rollout_steps * dataset.dt
+        path = os.path.join(self.tmpdir.name, "rollout.h5")
+
+        inferencer.inference_indexlist(
+            [cross_year, last_complete + 1, last_complete],
+            rollout_steps=rollout_steps,
+            dhours=dataset.dhours,
+            batch_size=_BATCH_SIZE,
+            output_file=path,
+        )
+
+        with h5.File(path, "r") as hf:
+            self.assertEqual(hf["fields"].shape[:2], (2, rollout_steps + 1))
+            np.testing.assert_array_equal(
+                hf["timestamp"][...], dataset.timestamps[[new_year - dataset.dt, last_complete + history_offset]]
+            )
+            np.testing.assert_array_equal(
+                hf["lead_time"][...], np.arange(rollout_steps + 1) * dataset.dt * dataset.dhours
+            )
+            self.assertTrue(np.isfinite(hf["fields"][...]).all())
+
+    def test_inference_indexlist_rejects_a_run_without_complete_rollouts(self):
+        params = self._params(1, 1, None, False)
+        inferencer = Inferencer(params, world_rank=0, device="cpu")
+        dataset = inferencer.valid_dataset
+        path = os.path.join(self.tmpdir.name, "rollout.h5")
+
+        with self.assertRaisesRegex(ValueError, "No initial conditions have a complete rollout"):
+            inferencer.inference_indexlist(
+                [dataset.n_samples_total - 1], rollout_steps=2, dhours=dataset.dhours, batch_size=1, output_file=path
+            )
+        self.assertFalse(os.path.exists(path))
 
     @parameterized.expand(_CASES)
     def test_score_model_outputs_are_consistent(self, name, ensemble_size, n_history, noise, zenith):

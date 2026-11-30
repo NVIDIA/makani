@@ -97,11 +97,8 @@ class TestSortedIndexSampler(unittest.TestCase):
         )
         self.assertEqual(len(sampler), 8)
 
-    def test_drops_batch_when_any_member_overflows(self):
-        # Pin the actual (slightly surprising) behavior: with incomplete_rollouts=False,
-        # the ENTIRE batch is dropped if ANY member's full rollout would exceed maxind.
-        # Here batch=[0, 90], rollout_steps=3, dt=6 → step 3 produces shift=[18, 108];
-        # 108 ≥ 100 → drop the whole batch (including the safe step-0/step-1/step-2 rows).
+    def test_keeps_complete_rollout_from_a_mixed_batch(self):
+        # The first IC can finish even though the second one's final step exceeds maxind.
         sampler = SortedIndexSampler(
             indices=[0, 90],
             maxind=100,
@@ -109,7 +106,7 @@ class TestSortedIndexSampler(unittest.TestCase):
             rollout_steps=3,
             rollout_dt=6,
         )
-        self.assertEqual(list(sampler), [])
+        self.assertEqual(list(sampler), [[0], [6], [12], [18]])
 
     def test_keeps_partial_rollout_when_flagged(self):
         # incomplete_rollouts=True keeps the rollout steps that DO fit before the
@@ -162,20 +159,16 @@ class TestSortedIndexSampler(unittest.TestCase):
         self.assertEqual(list(sampler), [])
         self.assertEqual(len(sampler), 0)
 
-    def test_one_batch_drop_does_not_affect_other_batches(self):
-        # Two batches: [0, 50] safely fits, [200, 250] does not (with maxind=210
-        # batch member 250 already overflows even at step 0). Confirm only the
-        # offending batch is dropped, not the whole schedule.
+    def test_filters_incomplete_rollouts_before_forming_batches(self):
         sampler = SortedIndexSampler(
-            indices=[0, 50, 200, 250],
+            indices=[0, 250, 50, 203, 204],
             maxind=210,
             batch_size=2,
             rollout_steps=1,
             rollout_dt=6,
         )
-        # batch 1: [0, 50] → s=0 [0,50] max=50 < 210, s=1 [6,56] max=56 < 210 → keep
-        # batch 2: [200, 250] → s=0 [200,250] max=250 ≥ 210 → drop
-        self.assertEqual(list(sampler), [[0, 50], [6, 56]])
+        # 203 can verify against the last window at 209. 204 would need window 210.
+        self.assertEqual(list(sampler), [[0, 50], [6, 56], [203], [209]])
 
 
 class TestSimpleIndexSampler(unittest.TestCase):
@@ -403,7 +396,7 @@ class TestComputeInferenceRange(unittest.TestCase):
         )
         start_idx, end_idx, step, sd, ed = compute_inference_range(ds, None, None, date_step=6)
         self.assertEqual(start_idx, 0)
-        self.assertEqual(end_idx, 9)  # len-1
+        self.assertEqual(end_idx, 10)  # the default range includes the final timestamp
         self.assertEqual(step, 1)  # 6 // 6
         self.assertEqual(sd, dates[0])
         self.assertEqual(ed, dates[-1])
@@ -434,7 +427,7 @@ class TestComputeInferenceRange(unittest.TestCase):
         )
         start_idx, end_idx, _, _, _ = compute_inference_range(ds, dates[2], None, date_step=6)
         self.assertEqual(start_idx, 2)
-        self.assertEqual(end_idx, 9)
+        self.assertEqual(end_idx, 10)
 
     def test_only_end_given(self):
         ds, dates = self._make_dataset(

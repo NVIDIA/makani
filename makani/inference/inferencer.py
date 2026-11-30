@@ -250,6 +250,15 @@ class Inferencer(Driver):
         self.loss_obj.eval()
         self.preprocessor.eval()
 
+    def _inference_window_limit(self):
+        # Each inference window contains history only. Its latest frame is the IC or verification time.
+        dataset = self.valid_dataset
+        return dataset.n_samples_total - dataset.n_history * dataset.dt
+
+    def _split_inference_indices(self, start, end, step, rollout_steps):
+        end = min(end, self._inference_window_limit() - rollout_steps * self.valid_dataset.dt)
+        return split_list(range(start, end, step), comm.get_size("batch"))[comm.get_rank("batch")]
+
     # shorthand for inference range running over the full dataset
     def inference_epoch(
         self,
@@ -272,20 +281,9 @@ class Inferencer(Driver):
         Runs the model in autoregressive inference mode on the entire validation dataset. Computes metrics and scores the model.
         """
 
-        # get the number of maximum samples
-        num_samples = len(self.valid_dataset)
-
-        # split the samples across ranks
-        samples_local = split_list(list(range(0, num_samples)), comm.get_size("batch"))[comm.get_rank("batch")]
-
-        # distribute samples across all ranks
-        start = min(samples_local)
-        end = max(samples_local) + 1
-
-        logs = self.inference_range(
-            start,
-            end,
-            1,
+        indices = self._split_inference_indices(0, self._inference_window_limit(), 1, rollout_steps)
+        logs = self.inference_indexlist(
+            indices,
             rollout_steps=rollout_steps,
             dhours=dhours,
             batch_size=self.params.batch_size,
@@ -376,6 +374,18 @@ class Inferencer(Driver):
         profiler=None,
     ):
 
+        sampler = SortedIndexSampler(
+            indices, self._inference_window_limit(), batch_size, rollout_steps, self.valid_dataset.dt
+        )
+        num_samples = sampler.num_samples
+        if comm.get_size("batch") > 1:
+            # Some batch ranks can have no ICs and still participate in finalizing the outputs.
+            total = torch.tensor(num_samples, dtype=torch.long, device=self.device)
+            dist.all_reduce(total, group=comm.get_group("batch"))
+            num_samples = total.item()
+        if num_samples == 0:
+            raise ValueError("No initial conditions have a complete rollout in the requested range.")
+
         # initialize metrics handler if requested
         if compute_metrics:
             # metrics handler
@@ -418,7 +428,7 @@ class Inferencer(Driver):
         if output_file is not None:
             # intiialize the rollout buffer
             rollout_buffer = RolloutBuffer(
-                num_samples=len(indices),
+                num_samples=sampler.num_samples,
                 batch_size=batch_size,
                 num_rollout_steps=rollout_steps,
                 rollout_dt=self.params.dt * dhours,
@@ -525,9 +535,8 @@ class Inferencer(Driver):
             kinetic_energy_spectrum_buffer = None
 
         logs = self._inference_indexlist(
-            indices,
+            sampler,
             rollout_steps,
-            batch_size,
             metrics=metrics,
             rollout_buffer=rollout_buffer,
             bias_buffer=bias_buffer,
@@ -545,9 +554,8 @@ class Inferencer(Driver):
 
     def _inference_indexlist(
         self,
-        indices: Union[List[int], torch.Tensor],
+        sampler: SortedIndexSampler,
         rollout_steps: int,
-        batch_size: int,
         profiler: Optional = None,
         metrics: Optional = None,
         rollout_buffer: Optional = None,
@@ -587,16 +595,11 @@ class Inferencer(Driver):
         if kinetic_energy_spectrum_buffer is not None:
             kinetic_energy_spectrum_buffer.zero_buffers()
 
-        # this is the biggest index we can produce
-        num_samples = self.valid_dataset.n_samples_total
-
         date_fn = np.vectorize(get_date_from_timestamp)
 
-        # now we need to reorganize the samples so that the loader first rolls out the first batch indices, then the next,
-        # etc: generate batched list first:
-        # use sorted index sampler, which does the trick
-        sampler = SortedIndexSampler(indices, num_samples, batch_size, rollout_steps, self.params.dt)
-        if hasattr(self.valid_dataloader, "schedule"):
+        if not sampler:
+            subset_dataloader = ()
+        elif hasattr(self.valid_dataloader, "schedule"):
             # DALI reads the batches of the schedule in its own pipeline, built for this one
             subset_dataloader = self.valid_dataloader.schedule(sampler.indices)
         else:
@@ -612,7 +615,7 @@ class Inferencer(Driver):
         history_offset = self.valid_dataset.n_history * self.valid_dataset.dt
 
         # get timedelta with respect to beginning of year
-        if self.mask_dataset is not None:
+        if sampler and self.mask_dataset is not None:
             mask_sampler = translate_date_sampler_to_timedelta_sampler(
                 sampler, self.valid_dataset, self.mask_dataset, index_offset=history_offset
             )
@@ -625,7 +628,7 @@ class Inferencer(Driver):
             )
             mask_iterator = iter(self.mask_dataloader)
 
-        if self.climatology_dataset is not None:
+        if sampler and self.climatology_dataset is not None:
             climatology_sampler = translate_date_sampler_to_timedelta_sampler(
                 sampler, self.valid_dataset, self.climatology_dataset, index_offset=history_offset
             )
@@ -944,23 +947,14 @@ class Inferencer(Driver):
             if output_channels:
                 self.logger.info(f"Logging following channels: {output_channels}")
 
-        # split the samples across ranks
-        samples_local = split_list(list(range(start_index, end_index, step)), comm.get_size("batch"))[
-            comm.get_rank("batch")
-        ]
-
-        # distribute samples across all ranks
-        start = min(samples_local)
-        end = max(samples_local) + 1
+        rollout_steps = self.params.get("valid_autoreg_steps", 0) + 1
+        indices = self._split_inference_indices(start_index, end_index, step, rollout_steps)
 
         # start timer
         scoring_start = time.time()
 
-        rollout_steps = self.params.get("valid_autoreg_steps", 0) + 1
-        scoring_logs = self.inference_range(
-            start,
-            end,
-            step,
+        scoring_logs = self.inference_indexlist(
+            indices,
             dhours=self.valid_dataset.dhours,
             rollout_steps=rollout_steps,
             batch_size=self.params.batch_size,
