@@ -381,9 +381,9 @@ class TestModelOptions(unittest.TestCase):
             for nettype in ("SFNO", "SNO", "FCN3")
             for model_grid_type, sht_grid_type in (("lobatto", "legendre-gauss"), ("fejer1", "fejer1"))
         ]
-        # FCN3.1 keeps the band limit of its input grid in the processor, which on a Lobatto input is about
-        # nlat, more than its coarser processor grid recovers
         + [("FCN3.1", "fejer1", "fejer1"), ("FCN3.1", "trapezoidal", "legendre-gauss")]
+        + [(nettype, "equiangular", "lobatto") for nettype in ("SFNO", "SNO", "FCN3")]
+        + [("FCN3.1", "lobatto", "legendre-gauss")]
     )
     def test_any_regular_grid(self, nettype, model_grid_type, sht_grid_type):
         """The spherical models run on any regular grid of torch-harmonics, not only equiangular and
@@ -391,6 +391,13 @@ class TestModelOptions(unittest.TestCase):
         self.params.nettype = nettype
         self.params.model_grid_type = model_grid_type
         self.params.sht_grid_type = sht_grid_type
+        self._forward_backward()
+
+    def test_sfno_automatic_cutoff_fits_the_input_grid(self):
+        self.params.nettype = "SFNO"
+        self.params.model_grid_type = "lobatto"
+        self.params.sht_grid_type = "legendre-gauss"
+        self.params.scale_factor = 1
         self._forward_backward()
 
 

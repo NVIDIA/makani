@@ -40,7 +40,7 @@ from makani.models.common.distributed.mlp import DistributedMLP, DistributedEnco
 
 # more distributed stuff
 from makani.distributed import comm
-from makani.utils.grids import make_grid, sht_grid
+from makani.utils.grids import cap_sht_analysis_degree, make_grid, sht_grid
 
 # layer normalization
 from makani.models.common.distributed.layer_norm import (
@@ -832,6 +832,9 @@ class SphericalFourierNeuralOperatorNet(nn.Module):
 
         # prepare the spectral transforms
         if spectral_transform == "sht":
+            if max_modes is None:
+                modes_lat = cap_sht_analysis_degree(modes_lat, self.inp_grid, self.internal_grid)
+
             sht_handle = th.RealSHT
             isht_handle = th.InverseRealSHT
 
