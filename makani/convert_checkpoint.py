@@ -77,7 +77,10 @@ def consolidate_checkpoints(input_path, output_path, checkpoint_version=0):
     input_path: str
         Path from which to load the checkpoint
     output_path: str
-        Output path to store the checkpoint
+        Directory in which to store the consolidated checkpoint.
+    checkpoint_version : int or str, optional
+        Numbered checkpoint version, by default ``0``. Use ``"best"`` to
+        select the run's best checkpoint.
     """
 
     # get the params datastructure

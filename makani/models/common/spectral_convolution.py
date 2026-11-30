@@ -37,7 +37,12 @@ import torch_harmonics.distributed as thd
 
 
 def inverse_spectral_transform(coeffs, forward_transform, inverse_transform):
-    """Synthesize on the target grid, correcting planar FFT normalization and longitude Nyquist multiplicity."""
+    """Synthesize on the target grid from coefficients on the common spectral band.
+
+    For a pair of planar FFTs, compensate for the change in orthonormal FFT
+    scaling between grid sizes. When a retained longitude mode is Nyquist on
+    just one grid, adjust its weight for the change in conjugate multiplicity.
+    """
     scale = 1.0
     if isinstance(forward_transform, (RealFFT2, DistributedRealFFT2)) and isinstance(
         inverse_transform, (InverseRealFFT2, DistributedInverseRealFFT2)
@@ -177,7 +182,7 @@ class SpectralConv(nn.Module):
     translation equivariance on the plane allows. On the sphere use
     :func:`spectral_conv_s2` instead.
 
-    Transforms run in fp32 with autocast disabled; only the contraction runs in
+    Transforms run in fp32 with autocast disabled. The contraction runs in
     the surrounding precision.
 
     Parameters
@@ -188,8 +193,9 @@ class SpectralConv(nn.Module):
     inverse_transform : torch.nn.Module
         Spectral-to-grid transform, :class:`~makani.models.common.fft.InverseRealFFT2`
         or :class:`~makani.models.common.distributed.fft.DistributedInverseRealFFT2`. May target a
-        different resolution than ``forward_transform``, in which case the residual
-        is resampled accordingly.
+        different resolution than ``forward_transform``. The inverse then
+        synthesizes the retained modes on that grid with the normalization
+        and Nyquist adjustments in :func:`inverse_spectral_transform`.
     in_channels : int
         Number of input channels. Must be divisible by ``num_groups``.
     out_channels : int

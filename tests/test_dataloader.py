@@ -735,13 +735,10 @@ class DataLoaderBase:
         DALI path, train mode: a restore can be performed at all on this backend.
 
         Restoring rebuilds the pipeline inside a live process, so the python worker
-        pool is spawned a second time and every worker re-opens its file handles
-        through this backend's reader (``_get_year_h5`` / ``_zarr_open`` / the WB2
-        variant). That is the only part of the restore which is backend-specific;
-        the resume logic itself works off DALI's counters and is backend-independent,
-        so it is covered once, in ``_test_dali_checkpoint_mid_epoch_resume``. This
-        test therefore only asserts that the rebuild survives and keeps delivering
-        data, not which samples come out.
+        pool is spawned a second time and every worker re-opens its files through
+        the dataset backend. This test checks that the rebuilt pipeline delivers
+        a batch of the same shape. The sample sequence is checked in
+        ``_test_dali_checkpoint_mid_epoch_resume``.
         """
         params = copy.deepcopy(self.params)
         params.multifiles = False

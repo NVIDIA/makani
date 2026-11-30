@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Turns a dataset into training samples.
+"""Turn a dataset into training and evaluation samples.
 
 Given an index, produce one sample, the input and target windows with their
 dynamic features and timestamps, see :meth:`SampleSource.__call__`: which
@@ -68,7 +68,11 @@ def feature_output_name(side: str, feature: str) -> str:
 
 
 class SampleSource(object):
-    """Assembles samples from a dataset, one window at a time.
+    """Assembles input and target windows from a dataset.
+
+    The sample index identifies the latest input frame. The input window holds
+    ``n_history + 1`` frames and the target window holds the next ``n_future + 1``
+    frames, both at stride ``dt``.
 
     Parameters
     ----------

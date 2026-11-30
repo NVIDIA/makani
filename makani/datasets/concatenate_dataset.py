@@ -35,23 +35,18 @@ def concatenate(
     entry_key: Optional[str] = "fields",
     verbose: Optional[bool] = True,
 ):
-    """Function to concatenate multiple HDF5 files of an existing makani compatible HDF5 dataset.
+    """Build a virtual HDF5 dataset from Makani-compatible files.
 
-    The concatenation is performed virtually, not physically. Which means the disk overhead is small, since only a file
-    with references to the original file will be created. The file will be written to os.path.join(input_output_dir, output_file),
-    so it will reside in the same directory as the input files. The references inside the virtual file will be with respect to the local folder.
-    While virtual HDF5 datasets support specifying any location, we chose to co-locate them in the same directory. The reason is that the files can be found,
-    even if the full path is not available, for example when the volume is mounted into a container under another mount point than it has on the host system.
-
-    ...
+    The output stores references to the source datasets using the supplied
+    input paths. Within each directory, files are joined along time. Matching
+    files in different directories are joined along the channel axis.
 
     Parameters
     ----------
-    input_dir: List[str]
-        List of directories directories in which the dataset files are located which are to be concatenated.
-        Files inside a sublist will be concatenated in time and files from different lists will be concatenated in channel dimension.
-    output_file: str
-        file name of the concatenated dataset, has to include the full path.
+    input_dirs : List[str]
+        Source directories in channel-group order. Each directory contains the same filenames.
+    output_file : str
+        Path to the output HDF5 file.
     metadata : dict
         dictionary containing metadata describing the dataset. Most important entries are:
         dhours: distance between subsequent samples in hours
@@ -60,15 +55,15 @@ def concatenate(
         Note that the number of entries in coords["lat"] has to match dimension -2 of the dataset, and coords["lon"] dimension -1.
         The length of the channel names has to match dimension -3 (or dimension 1, which is the same) of the dataset.
     channel_names : List[List[str]]
-        List of list of channel names for each file.
-    file_names_to_annotate : List[str]
-        List of filenames to annotate. Has to be the same length as years.
-    years : int
-        List of years, one for each file. For example if the kth file in file_names_to_annotate stores data from year 1990, then
-        years[k] = 1990. The datestampts for each entry in the files is computed based on this information and the dhours stamp in the metadata
-        dictionary.
+        Channel names for each input directory, in the order of ``input_dirs``.
+    file_names_to_concatenate : List[str]
+        Filenames in time order, with one entry per year.
+    years : List[int]
+        Year for each filename. When a timestamp scale is unavailable, derive
+        timestamps from January 1 of that year and ``metadata["dhours"]``.
     dhoursrel : int
-        Relative dhours (distance between samples in hours) of existing and newly concatenated dataset. A value of 1 means every timestamps of the original dataset is used, a value of n > 1 means that every nth timestamp is used.
+        Temporal subsampling stride. Each source file contributes
+        ``num_samples // dhoursrel`` samples starting with its first sample.
     entry_key: str
         This is the HDF5 dataset name of the data in the files. Defaults to "fields".
     verbose: bool

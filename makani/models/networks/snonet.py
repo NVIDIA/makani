@@ -758,9 +758,10 @@ class SphericalNeuralOperatorNet(nn.Module):
         """
         Build the SHT pair of the processor, distributed under spatial parallelism.
 
-        ``max_modes`` gives the truncation ``(lmax, mmax)`` explicitly; otherwise
-        ``hard_thresholding_fraction`` of the degrees and orders the grid resolves are
-        kept. ``mmax`` is capped at ``lmax``, since there are no orders ``m >= lmax``.
+        ``max_modes`` gives the truncation ``(lmax, mmax)`` explicitly. The automatic
+        cutoff scales the internal grid's candidate modes by ``hard_thresholding_fraction``
+        and applies its forward SHT degree limit on Legendre-Gauss and Lobatto grids.
+        ``mmax`` is capped at ``lmax`` in either case.
         """
 
         # precompute the cutoff frequency on the sphere

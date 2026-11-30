@@ -120,13 +120,12 @@ def sht_grid(img_shape, grid_type):
 
 def spherical_bandlimit(grid) -> int:
     r"""
-    The spherical bandlimit makani truncates to on a grid on the sphere, as an exclusive ``lmax``.
+    The historical Makani cutoff on a regular spherical grid, as an exclusive ``lmax``.
 
-    One degree below :attr:`torch_harmonics.GridS2.default_sht_degree`, the degrees the quadrature
-    of the grid integrates exactly, and at most ``nlon // 2``. The spectral layers and losses keep
-    it as their ``lmax`` and ``mmax``, so it sets the shapes of spectral weights: it is the value
-    makani has always used on equiangular and Legendre-Gauss grids, so that trained models keep
-    their shapes.
+    Returns the smaller of ``grid.default_sht_degree - 1`` and ``grid.nlon // 2``.
+    Spectral losses and bandlimit masks use this cutoff. FCN3.1 uses it as the
+    starting point for its automatic cutoff before applying the truncation
+    fraction and the processor grid's forward-transform limit.
 
     Parameters
     ----------
@@ -143,7 +142,12 @@ def spherical_bandlimit(grid) -> int:
 
 
 def cap_sht_analysis_degree(lmax: int, *grids: th.RegularGridS2) -> int:
-    """Cap an automatic cutoff on grids that reject oversized forward SHTs."""
+    """Cap an automatic cutoff for forward SHTs on Legendre-Gauss and Lobatto grids.
+
+    Each such grid contributes its ``max_recoverable_degree`` as an upper bound
+    on the exclusive ``lmax``. This preserves the historical cutoff when all
+    analysis grids use the legacy direct-quadrature path.
+    """
     for grid in grids:
         # torch-harmonics allows legacy direct quadrature above the recovery limit on other regular grids.
         if grid.grid_type in ("legendre-gauss", "lobatto"):

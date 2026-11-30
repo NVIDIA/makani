@@ -277,8 +277,10 @@ class Inferencer(Driver):
         enable_gds: bool = False,
         profiler=None,
     ):
-        """
-        Runs the model in autoregressive inference mode on the entire validation dataset. Computes metrics and scores the model.
+        """Run autoregressive inference over all eligible validation windows.
+
+        Initial conditions must have enough history and verification frames for
+        the full rollout. Compute metrics when ``compute_metrics`` is enabled.
         """
 
         indices = self._split_inference_indices(0, self._inference_window_limit(), 1, rollout_steps)
@@ -326,6 +328,7 @@ class Inferencer(Driver):
         enable_gds: bool = False,
         profiler=None,
     ):
+        """Run inference for initial window indices in ``range(start, end, step)``."""
 
         # create index list for range
         indices = list(range(start, end, step))
@@ -373,6 +376,13 @@ class Inferencer(Driver):
         enable_gds: bool = False,
         profiler=None,
     ):
+        """Run complete rollouts from the candidate window indices on this batch rank.
+
+        Each index identifies the first frame of a history window. Its final
+        frame is the initial condition. Candidates without enough verification
+        frames are filtered individually before batching. Raise ``ValueError``
+        if no batch rank has an eligible initial condition.
+        """
 
         sampler = SortedIndexSampler(
             indices, self._inference_window_limit(), batch_size, rollout_steps, self.valid_dataset.dt
@@ -911,8 +921,12 @@ class Inferencer(Driver):
         enable_gds: bool = False,
         profiler=None,
     ):
-        """
-        main routine for scoring models. Runs the inference over the entire dataset and computes the score. Then writes them to disk
+        """Score complete rollouts over the requested range of window-start dates.
+
+        Date bounds default to the dataset coverage. An explicit ``end_date``
+        is exclusive, and ``date_step`` is given in hours. Each rollout starts
+        from its initial condition and takes ``valid_autoreg_steps + 1`` forecast steps.
+        Metrics and diagnostics are written to their respective paths when supplied.
         """
 
         # log parameters

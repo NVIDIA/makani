@@ -24,11 +24,10 @@ files, and maps between indices and dates. This loader reads through it rather
 than through a second implementation of the same arithmetic, so that a sample
 means the same thing on either path, and is the same down to the bit.
 
-What DALI adds is the pipeline: the windows are read in its python workers,
-batched, moved to the device and converted to the model grid there. Unlike the
-training loader there is no epoch, no shuffling and no sharding -- the
-inferencer splits the dates across ranks itself -- and nothing to checkpoint.
-A pipeline serves one schedule, see :meth:`DaliInferenceLoader.schedule`.
+DALI reads the windows in Python workers and batches them on the selected
+device. The loader converts the fields to the model grid after the pipeline
+yields them. The inferencer assigns initial conditions to ranks, and each
+pipeline serves one schedule from :meth:`DaliInferenceLoader.schedule`.
 """
 
 from typing import Sequence

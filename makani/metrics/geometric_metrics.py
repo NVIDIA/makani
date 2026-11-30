@@ -491,16 +491,17 @@ class GeometricKineticEnergyRatio(GeometricBaseMetric):
         E(\ell) = \frac{\ell (\ell + 1)}{2} \sum_m w_m \left( |\chi_{\ell m}|^2 + |\psi_{\ell m}|^2 \right) / (4 \pi),
 
     with :math:`w_0 = 1` and :math:`w_m = 2` for :math:`m > 0`, as the real transform keeps the orders
-    :math:`m \geq 0` only: the sum over all degrees is the mean of :math:`|u|^2 / 2` over the sphere (Parseval).
+    :math:`m \geq 0` only. Summing over the retained degrees gives the mean kinetic energy of the band-limited field.
     The components enter the transform as ``(u, v)`` in place of the ``(u_theta, u_phi)`` of torch-harmonics, a
     rotation of the wind by 90 degrees at every point, which swaps the divergent and rotational parts but keeps the
     energy of every degree.
 
     For every sample and member, the energy of the forecast summed over a band is divided by that of the
     observation; the ratio is averaged over the members, and over the samples as :class:`GeometricSSR` averages its
-    ratio, with the counts of the base class. A ratio of 1 means the forecast carries the energy of the
-    observation at those scales; below 1 it is smoother, above 1 it holds more (noise, or a mode that grows in the
-    rollout). The fields are denormalized with ``bias`` and ``scale`` first, so that the wind is in physical units
+    ratio, with the counts of the base class. For observed energy above ``eps``, a ratio of 1 means the forecast
+    and observation carry equal energy in the band. Values below and above 1 indicate less and more energy in
+    the forecast, respectively.
+    The fields are denormalized with ``bias`` and ``scale`` first, so that the wind is in physical units
     and the energy of a pair does not depend on how its components were normalized.
 
     A spectrum is a property of the whole field, so with weights, which mark missing values with zeros, a pair
@@ -512,14 +513,24 @@ class GeometricKineticEnergyRatio(GeometricBaseMetric):
     ----------
     grid : torch_harmonics.RegularGridS2
         The grid of the fields.
+    crop_shape, crop_offset : tuple of int, optional
+        Accepted for the metric interface. Use the full grid with zero offset.
+    normalize : bool, optional
+        Base metric quadrature setting. The ratio uses spectral energies.
+    channel_reduction, batch_reduction : str, optional
+        ``"mean"`` or ``"sum"`` over wind pairs and samples, respectively.
+        Weighted sample counts require ``batch_reduction="sum"``.
     bands : Sequence[int], optional
         Edges of the degree bands, see :func:`kinetic_energy_bands`.
     lmax : int, optional
-        Exclusive degree of the transform, by default :func:`resolved_degree` of the grid.
+        Exclusive degree of the transform. Defaults to :func:`resolved_degree`
+        of the grid, which also caps an explicit value.
     bias, scale : torch.Tensor, optional
         Per-channel bias and scale of the normalization, of shape ``(num_channels,)``.
     eps : float, optional
         Lower bound of the energy of the observation in a band, by default ``1e-12``.
+    spatial_distributed, ensemble_distributed : bool, optional
+        Enable reductions across spatial and ensemble shards, respectively.
     """
 
     def __init__(
