@@ -874,8 +874,8 @@ class AtmoSphericNeuralOperatorNet31(nn.Module):
         # account for the history offset in the static aux channels, the land-sea mask among them
         stat_aux_chans = [c + n_history * n_dyn_chans for c in stat_aux_chans]
         lsml_chans = [c + n_history * n_dyn_chans for c in lsml_chans]
-        # the big skip adds the latest state of the window, which is stacked oldest first
-        pred_chans_in = [c + n_history * n_dyn_chans for c in surf_chans + atmo_chans]
+        # the big skip adds the latest state of the window in the original channel order
+        pred_chans_in = [c + n_history * n_dyn_chans for c in range(len(channel_names))]
 
         self.register_buffer("atmo_channels_in", torch.tensor(atmo_chans_in, dtype=torch.long), persistent=False)
         self.register_buffer("atmo_channels_out", torch.tensor(atmo_chans, dtype=torch.long), persistent=False)
@@ -993,6 +993,10 @@ class AtmoSphericNeuralOperatorNet31(nn.Module):
 
         return x
 
+    @property
+    def has_output_constraints(self) -> bool:
+        return hasattr(self, "water_clamp")
+
     def clamp_water_channels(self, x):
         """
         clamp water channes with a smooth, positive activation function
@@ -1003,7 +1007,7 @@ class AtmoSphericNeuralOperatorNet31(nn.Module):
 
         return x
 
-    def forward(self, x):
+    def forward(self, x, *, output_transform=None):
         r"""
         Map an input field to the predicted output field.
 
@@ -1015,6 +1019,8 @@ class AtmoSphericNeuralOperatorNet31(nn.Module):
         x : torch.Tensor
             Input of shape ``(B, inp_chans, nlat, nlon)`` on the input grid.
             May contain ``NaN`` in the imputed channels.
+        output_transform : callable, optional
+            Applied to the prediction before the water clamp.
 
         Returns
         -------
@@ -1051,10 +1057,9 @@ class AtmoSphericNeuralOperatorNet31(nn.Module):
         if self.big_skip:
             x = x + residual.to(x.dtype)
 
-        # apply output transform
-        x = self.clamp_water_channels(x)
-
-        return x
+        if output_transform is not None:
+            x = output_transform(x)
+        return self.clamp_water_channels(x)
 
 
 # this part exposes the model to modulus by constructing modulus Modules

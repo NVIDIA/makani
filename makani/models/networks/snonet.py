@@ -798,6 +798,10 @@ class SphericalNeuralOperatorNet(nn.Module):
 
         return x
 
+    @property
+    def has_output_constraints(self) -> bool:
+        return hasattr(self, "water_channel_mask")
+
     def clamp_water_channels(self, x):
         r"""
         Clamp water-related output channels to non-negative values.
@@ -823,7 +827,7 @@ class SphericalNeuralOperatorNet(nn.Module):
             x = torch.where(self.water_channel_mask, w, x)
         return x
 
-    def forward(self, x):
+    def forward(self, x, *, output_transform=None):
         r"""
         Map an input field to the predicted output field.
 
@@ -831,6 +835,8 @@ class SphericalNeuralOperatorNet(nn.Module):
         ----------
         x : torch.Tensor
             Input of shape ``(B, inp_chans, nlat, nlon)`` on ``inp_shape``.
+        output_transform : callable, optional
+            Applied to the prediction before the water clamp.
 
         Returns
         -------
@@ -862,7 +868,6 @@ class SphericalNeuralOperatorNet(nn.Module):
         if self.big_skip:
             x = x + self.residual_transform(residual)
 
-        # apply output transform
-        x = self.clamp_water_channels(x)
-
-        return x
+        if output_transform is not None:
+            x = output_transform(x)
+        return self.clamp_water_channels(x)

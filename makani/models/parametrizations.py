@@ -13,6 +13,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from functools import partial
+
 import numpy as np
 
 import torch
@@ -313,6 +315,7 @@ class ConstraintsWrapper(nn.Module):
 
         # without a reparametrization, the model predicts the full channel set
         self.N_in_channels = len(channel_names)
+        self.inp_channel_idx = None
         inp_channel_names, inp_bias, inp_scale = channel_names, bias, scale
 
         # the hydrostatic balance reparametrization determines the reduced channels the model predicts,
@@ -323,6 +326,7 @@ class ConstraintsWrapper(nn.Module):
                 **constraints[hb_pos].get("options", {}), channel_names=channel_names, bias=bias, scale=scale
             )
             inp_idx = hb_constraint.inp_channel_idx
+            self.inp_channel_idx = tuple(inp_idx)
             inp_channel_names = [channel_names[c] for c in inp_idx]
             inp_bias = bias[:, inp_idx, ...] if bias is not None else None
             inp_scale = scale[:, inp_idx, ...] if scale is not None else None
@@ -373,7 +377,12 @@ class ConstraintsWrapper(nn.Module):
         r"""Whether the wrapped network takes a :class:`~makani.models.model_input.ModelInput`, which the wrapper passes on as it is."""
         return bool(getattr(self.model, "takes_model_input", False))
 
-    def forward(self, inp: torch.Tensor) -> torch.Tensor:
+    @property
+    def has_output_constraints(self) -> bool:
+        """Whether this wrapper or its model applies constraints to the prediction."""
+        return bool(self.constraint_list) or getattr(self.model, "has_output_constraints", False)
+
+    def forward(self, inp: torch.Tensor, *, output_transform=None) -> torch.Tensor:
         r"""
         Run the wrapped model, if any, and apply the constraints to the result.
 
@@ -383,6 +392,10 @@ class ConstraintsWrapper(nn.Module):
             Model input if a model is wrapped, a
             :class:`~makani.models.model_input.ModelInput` if it takes one, see
             :attr:`takes_model_input`; otherwise the field to constrain directly.
+        output_transform : callable, optional
+            Applied to the raw prediction before any output constraints. For
+            hydrostatic balance, receives the full output indices of the
+            reduced prediction as ``channel_indices``.
 
         Returns
         -------
@@ -390,9 +403,16 @@ class ConstraintsWrapper(nn.Module):
             Constrained output. Channels the constraint does not act on pass
             through unchanged.
         """
+        if output_transform is not None and self.inp_channel_idx is not None:
+            output_transform = partial(output_transform, channel_indices=self.inp_channel_idx)
         if self.model is not None:
-            # get model output
-            inp = self.model(inp)
+            if output_transform is not None and getattr(self.model, "has_output_constraints", False):
+                inp = self.model(inp, output_transform=output_transform)
+                output_transform = None
+            else:
+                inp = self.model(inp)
+        if output_transform is not None:
+            inp = output_transform(inp)
 
         # apply the constraints in order
         out = inp
