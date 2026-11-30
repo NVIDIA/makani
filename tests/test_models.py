@@ -317,6 +317,7 @@ class TestModelOptions(unittest.TestCase):
         out.sum().backward()
         self.assertTrue(inp.grad is not None)
         self.assertTrue(torch.isfinite(inp.grad).all())
+        return model
 
     @parameterized.expand([("layer_norm",), ("instance_norm",), ("instance_norm_s2",)])
     def test_fcn3_normalization_layer(self, normalization_layer):
@@ -324,12 +325,29 @@ class TestModelOptions(unittest.TestCase):
         self.params.normalization_layer = normalization_layer
         self._forward_backward()
 
-    @parameterized.expand([("layer_norm",), ("instance_norm_s2",), ("none",)])
+    @parameterized.expand([("layer_norm",), ("none",)])
     def test_sfno_normalization_layer(self, normalization_layer):
         # instance_norm, the default, is covered by TestModels
         self.params.nettype = "SFNO"
         self.params.normalization_layer = normalization_layer
         self._forward_backward()
+
+    @parameterized.expand([("one_block", 1), ("multiple_blocks", 3)])
+    def test_sfno_geometric_norm_uses_filter_output_grid(self, _name, num_layers):
+        self.params.nettype = "SFNO"
+        self.params.num_layers = num_layers
+        self.params.model_grid_type = "equiangular"
+        self.params.sht_grid_type = "legendre-gauss"
+        self.params.normalization_layer = "instance_norm_s2"
+        net = self._forward_backward().model
+
+        for i, block in enumerate(net.blocks):
+            grid = net.out_grid if i == num_layers - 1 else net.internal_grid
+            expected = grid.quad_weights.reshape(1, 1, *grid.shape) / (4.0 * torch.pi)
+            for name in ("norm0", "norm1"):
+                with self.subTest(block=i, norm=name):
+                    norm = getattr(block, name)
+                    torch.testing.assert_close(norm.quadrature.quad_weight.cpu(), expected)
 
     @parameterized.expand([("diagonal",), ("l-dependant",)])
     def test_sfno_spectral_attention(self, operator_type):

@@ -21,8 +21,6 @@ import torch.nn as nn
 from makani.models.common.activation_checkpoint import checkpoint
 from torch import amp
 
-from functools import partial
-
 # helpers
 from makani.models.common import DropPath, MLP, EncoderDecoder
 from makani.models.common.pointwise_conv import PointwiseConv2d
@@ -46,9 +44,9 @@ from makani.utils.grids import make_grid, sht_grid
 # layer normalization
 from makani.models.common.distributed.layer_norm import (
     DistributedInstanceNorm2d,
-    DistributedLayerNorm,
     DistributedGeometricInstanceNormS2,
 )
+from makani.models.common.norm_layers import get_norm_layer_handle
 
 # for annotation of models
 from dataclasses import dataclass
@@ -687,41 +685,6 @@ class SphericalFourierNeuralOperatorNet(nn.Module):
         self.pos_drop = nn.Dropout(p=pos_drop_rate) if pos_drop_rate > 0.0 else nn.Identity()
         dpr = [x.item() for x in torch.linspace(0, path_drop_rate, num_layers)]
 
-        # pick norm layer
-        if normalization_layer == "layer_norm":
-            norm_layer_inp = partial(
-                DistributedLayerNorm, normalized_shape=(embed_dim), elementwise_affine=True, eps=1e-6
-            )
-            norm_layer_out = norm_layer_mid = norm_layer_inp
-        elif normalization_layer == "instance_norm":
-            if comm.get_size("spatial") > 1:
-                norm_layer_inp = partial(DistributedInstanceNorm2d, num_features=embed_dim, eps=1e-6, affine=True)
-            else:
-                norm_layer_inp = partial(
-                    nn.InstanceNorm2d, num_features=embed_dim, eps=1e-6, affine=True, track_running_stats=False
-                )
-            norm_layer_out = norm_layer_mid = norm_layer_inp
-        elif normalization_layer == "instance_norm_s2":
-            norm_layer_handle = (
-                DistributedGeometricInstanceNormS2 if comm.get_size("spatial") > 1 else GeometricInstanceNormS2
-            )
-            # the processor's resolution with the quadrature of the model's grid type
-            norm_layer_inp = partial(
-                norm_layer_handle,
-                grid=make_grid((self.h, self.w), model_grid_type),
-                num_features=embed_dim,
-                eps=1e-6,
-                affine=True,
-            )
-            norm_layer_mid = norm_layer_inp
-            norm_layer_out = partial(
-                norm_layer_handle, grid=self.out_grid, num_features=embed_dim, eps=1e-6, affine=True
-            )
-        elif normalization_layer == "none":
-            norm_layer_out = norm_layer_mid = norm_layer_inp = nn.Identity
-        else:
-            raise NotImplementedError(f"Error, normalization {normalization_layer} not implemented.")
-
         # FNO blocks
         self.blocks = nn.ModuleList([])
         for i in range(num_layers):
@@ -734,12 +697,8 @@ class SphericalFourierNeuralOperatorNet(nn.Module):
             inner_skip = "none"
             outer_skip = "linear"
 
-            if first_layer:
-                norm_layer = (norm_layer_inp, norm_layer_mid)
-            elif last_layer:
-                norm_layer = (norm_layer_out, norm_layer_out)
-            else:
-                norm_layer = (norm_layer_mid, norm_layer_mid)
+            # Both norms run after the spectral filter, on its output grid.
+            norm_layer = get_norm_layer_handle(inverse_transform.grid, embed_dim, normalization_layer)
 
             block = NeuralOperatorBlock(
                 forward_transform,
@@ -751,7 +710,7 @@ class SphericalFourierNeuralOperatorNet(nn.Module):
                 mlp_drop_rate=mlp_drop_rate,
                 path_drop_rate=dpr[i],
                 act_layer=activation_function,
-                norm_layer=norm_layer,
+                norm_layer=(norm_layer, norm_layer),
                 inner_skip=inner_skip,
                 outer_skip=outer_skip,
                 use_mlp=use_mlp,
