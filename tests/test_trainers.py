@@ -33,7 +33,7 @@ from makani.data.batch import TARGET, batch_to_device
 
 sys.path.append(os.path.dirname(os.path.dirname(__file__)))
 from .testutils import disable_tf32, set_seed, get_default_parameters, init_hdf5_dataset
-from .testutils import H5_PATH, compare_tensors, single_step_rollout
+from .testutils import H5_PATH, NUM_SAMPLES_PER_YEAR, compare_tensors, single_step_rollout
 
 
 def init_params(
@@ -125,6 +125,9 @@ def init_params(
 class _TrainerTestCase(unittest.TestCase):
     """The data, the experiment directory and the parameters the trainer tests share."""
 
+    # The native loader walks the whole fixture. A few batches are enough for checkpoint round-trips.
+    _SAMPLES_PER_YEAR = 5
+
     @classmethod
     def setUpClass(cls, path: Optional[str] = "/tmp"):
         # create temporary directory
@@ -140,7 +143,7 @@ class _TrainerTestCase(unittest.TestCase):
             cls.stats_path,
             cls.metadata_path,
             _,
-        ) = init_hdf5_dataset(data_path)
+        ) = init_hdf5_dataset(data_path, num_samples_per_year=cls._SAMPLES_PER_YEAR)
 
     def setUp(self, path: Optional[str] = "/tmp"):
 
@@ -170,6 +173,7 @@ class _TrainerTestCase(unittest.TestCase):
         )
 
         self.params.multifiles = True
+        self.params.dhours = 365 * 24 // self._SAMPLES_PER_YEAR
         self.params.n_train_samples = self.n_train_samples
         self.params.n_eval_samples = self.n_eval_samples
 
@@ -561,6 +565,7 @@ class TestTrainerRollouts(_TrainerTestCase):
     members, and the targets those of that step.
     """
 
+    _SAMPLES_PER_YEAR = NUM_SAMPLES_PER_YEAR
     _NOISE = {"type": "diffusion", "mode": "concatenate", "n_channels": 1}
     _VALID_STEPS = 2
     _SEED = 1234
