@@ -147,6 +147,10 @@ ENV PATH=/opt/hdf5/bin:${PATH}
 # the version is stated here rather than left to whatever the base image happens to ship
 RUN pip install more_itertools "zarr>=3" "xarray>=2025.1.0" gcsfs s3fs boto3
 
+# DALI 2.3 fixes corruption of batches from parallel external sources.
+# Allow DALI and its dependencies to move past the base image's pip constraints.
+RUN PIP_CONSTRAINT= pip install "nvidia-dali-cuda${CUDA_VERSION%%.*}0>=2.3.0"
+
 # imageio and its ffmpeg binary for scripts/make_rollout_video.py
 RUN pip install "imageio>=2.28.1" "imageio-ffmpeg>=0.4.9"
 
