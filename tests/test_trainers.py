@@ -33,7 +33,7 @@ from makani.data.batch import TARGET, batch_to_device
 
 sys.path.append(os.path.dirname(os.path.dirname(__file__)))
 from .testutils import disable_tf32, set_seed, get_default_parameters, init_hdf5_dataset
-from .testutils import H5_PATH, NUM_SAMPLES_PER_YEAR, compare_tensors, single_step_rollout
+from .testutils import H5_PATH, compare_tensors, single_step_rollout
 
 
 def init_params(
@@ -565,7 +565,8 @@ class TestTrainerRollouts(_TrainerTestCase):
     members, and the targets those of that step.
     """
 
-    _SAMPLES_PER_YEAR = NUM_SAMPLES_PER_YEAR
+    # Leave three full validation batches after reserving the three target steps.
+    _SAMPLES_PER_YEAR = 10
     _NOISE = {"type": "diffusion", "mode": "concatenate", "n_channels": 1}
     _VALID_STEPS = 2
     _SEED = 1234
