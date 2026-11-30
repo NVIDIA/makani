@@ -113,8 +113,10 @@ class StepWrapper(nn.Module):
     correction, and the history denormalization of the output. When a network
     declares ``has_output_constraints``, it accepts an ``output_transform``
     callback and calls it on its prediction before applying those constraints.
-    The stepper uses it to apply the bias correction and undo history normalization
-    at that boundary. A network that declares ``takes_model_input = True`` gets the
+    For history modes that normalize the prediction, the stepper uses the callback
+    to apply bias correction and restore data space before the constraints run.
+    With ``"none"`` or ``"timediff"``, bias correction runs after the network.
+    A network that declares ``takes_model_input = True`` gets the
     :class:`~makani.models.model_input.ModelInput` itself; any other network
     gets the channel stack the
     :class:`~makani.models.model_input.FlatInputAdapter` packs from it.

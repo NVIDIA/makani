@@ -175,22 +175,31 @@ class DataBuffer(object, metaclass=ABCMeta):
 
 class RolloutBuffer(DataBuffer):
     r"""
-    RolloutBuffer class handles the recording of selected channels during the rollout and manages associated buffers.
+    Record selected rollout channels, including the initial conditions at lead time zero.
+
+    Each spatial shard is written by the first rank in its matmul group.
 
     Parameters
     ============
     num_samples : int
-        Total number of initial conditions to be recorded
+        Number of initial conditions assigned to this batch rank.
     batch_size : int
         Maximum local batch size
     num_rollout_steps : int
-        Number of total rollout steps
+        Number of forecast steps after the initial condition. There are
+        ``num_rollout_steps + 1`` recorded lead times per initial condition.
+    rollout_dt : int
+        Hours between consecutive forecast steps.
     ensemble_size : int
-        Ensemble size
-    img_shape: Tuple[int]
-        shape of the output
+        Number of ensemble members on this ensemble rank.
+    img_shape : Tuple[int, int]
+        Full spatial shape of the output file.
+    local_shape, local_offset : Tuple[int, int]
+        Spatial shape and starting indices of this rank's output shard.
     channel_names : List[str]
         list of all the channel names in the output
+    lat_lon : Tuple[List[float], List[float]]
+        Latitude and longitude coordinates of the full output grid.
     device : Union[str, torch.device]
         Device on which inference is performed
     scale : torch.Tensor
@@ -202,15 +211,12 @@ class RolloutBuffer(DataBuffer):
     output_file: str, optional
         Outputfile to write to
     output_memory_buffer_size: int, optional
-        Number of (initial-condition × leadtime) steps to cache in memory before writing to disk.
-        With ``valid_autoreg_steps = R``, each initial condition produces ``R + 1`` steps, so a
-        full rollout for one IC fits in ``R + 1`` slots. Setting ``output_memory_buffer_size``
-        below ``R + 1`` enables mid-rollout flushing, which is useful when a single trajectory
-        does not fit in memory. Clamped to ``[batch_size, num_samples * (R + 1)]``. Defaults
-        to ``num_samples * (R + 1)`` (i.e., buffer the entire run). A value of ``0`` (or any
-        non-positive integer) is a legacy shorthand for ``streaming_mode=True`` — no in-memory
-        buffer is allocated and each ``update()`` writes straight to disk; this preserves the
-        behavior of dispatcher scripts that pass ``--output_memory_buffer_size=0``.
+        Number of slots to cache before writing to disk. One slot holds one
+        initial condition at one lead time, including all local members and
+        selected channels. Defaults to ``num_samples * (num_rollout_steps + 1)``.
+        The size is capped at the full local rollout with a minimum of one
+        batch. A smaller buffer can flush partway through a rollout. A
+        non-positive integer enables ``streaming_mode``.
     streaming_mode: bool, optional
         When ``True``, every ``update()`` call writes directly to disk and no
         in-memory rollout buffer is allocated. Requires ``output_file`` to be
@@ -838,12 +844,14 @@ class RolloutBuffer(DataBuffer):
 
 class MeanStdBuffer(DataBuffer):
     r"""
-    MeanStdBuffer class handles the recording of bias during inference. Performs Welford reduction on the fly during inference
+    Accumulate means and variances by channel and lead time using Welford's algorithm.
 
     Parameters
     ============
     num_rollout_steps : int
-        Number of total rollout steps
+        Number of forecast lead times, starting at the first forecast step.
+    rollout_dt : int
+        Hours between consecutive forecast steps.
     variable_shape: Union[Tuple[int], Tuple[int, int]],
         shape of the variable tensor to be averaged for each rollout step and channel
     channel_names : List[str]
@@ -958,16 +966,22 @@ class MeanStdBuffer(DataBuffer):
 
 class TemporalAverageBuffer(MeanStdBuffer):
     r"""
-    temporalAverageBuffer class handles the recording of spatial data during inference. Performs Welford reduction on the fly during inference
+    Accumulate gridded means and variances across initial conditions at each forecast lead time.
 
     Parameters
     ============
     num_rollout_steps : int
-        Number of total rollout steps
-    img_shape: Tuple[int]
-        shape of the output
+        Number of forecast lead times.
+    rollout_dt : int
+        Hours between consecutive forecast steps.
+    img_shape : Tuple[int, int]
+        Full spatial shape of the output file.
+    local_shape, local_offset : Tuple[int, int]
+        Spatial shape and starting indices of this rank's output shard.
     channel_names : List[str]
         list of all the channel names in the output
+    lat_lon : Tuple[List[float], List[float]]
+        Latitude and longitude coordinates of the full output grid.
     device : Union[str, torch.device]
         Device on which inference is performed
     scale : torch.Tensor
@@ -1247,14 +1261,21 @@ class DegreeSpectrumBuffer(MeanStdBuffer):
 
 class SpectrumAverageBuffer(DegreeSpectrumBuffer):
     r"""
-    SpectrumAverageBuffer class handles the recording of spatial data during inference. Performs Welford reduction on the fly during inference
+    Record power by spherical harmonic degree for the target and each ensemble member.
+
+    The buffer sums over orders and accumulates the mean and variance of the
+    resulting spectra across initial conditions at each forecast lead time.
 
     Parameters
     ============
     num_rollout_steps : int
-        Number of total rollout steps
+        Number of forecast lead times.
+    rollout_dt : int
+        Hours between consecutive forecast steps.
     grid : torch_harmonics.RegularGridS2
         the grid of the output, see :func:`makani.utils.grids.sht_grid`
+    ensemble_size : int
+        Number of ensemble members on this ensemble rank.
     channel_names : List[str]
         list of all the channel names in the output
     device : Union[str, torch.device]
@@ -1267,6 +1288,8 @@ class SpectrumAverageBuffer(DegreeSpectrumBuffer):
         List of channels to be recorded
     output_file: str, optional
         Outputfile to write to
+    spatial_distributed : bool, optional
+        Use a distributed transform when the grid is sharded across spatial ranks.
     """
 
     def __init__(
@@ -1400,8 +1423,8 @@ class KineticEnergySpectrumBuffer(DegreeSpectrumBuffer):
         E(\ell) = \frac{\ell (\ell + 1)}{2} \sum_m w_m \left( |\chi_{\ell m}|^2 + |\psi_{\ell m}|^2 \right) / (4 \pi),
 
     is the energy that :class:`makani.metrics.geometric_metrics.GeometricKineticEnergyRatio` sums over its bands
-    (see :func:`makani.metrics.geometric_metrics.kinetic_energy_weights`). It sums over the degrees to the mean of
-    :math:`|u|^2 / 2` over the sphere, in m^2 s^-2 for winds in m/s. The transform runs to the degree
+    (see :func:`makani.metrics.geometric_metrics.kinetic_energy_weights`). Summing the retained degrees gives the
+    mean kinetic energy of the band-limited wind, in m^2 s^-2 for winds in m/s. The transform runs to the degree
     :func:`makani.metrics.geometric_metrics.resolved_degree` of the grid.
 
     A pair is recorded under the name ``uv`` followed by the suffix of its components, ``uv10m`` for ``u10m`` and
@@ -1430,6 +1453,8 @@ class KineticEnergySpectrumBuffer(DegreeSpectrumBuffer):
         components in the list.
     output_file: str, optional
         Outputfile to write to
+    spatial_distributed : bool, optional
+        Use a distributed vector transform when the grid is sharded across spatial ranks.
     """
 
     quantity = "kinetic energy spectrum"
@@ -1556,14 +1581,21 @@ class KineticEnergySpectrumBuffer(DegreeSpectrumBuffer):
 
 class ZonalSpectrumAverageBuffer(MeanStdBuffer):
     r"""
-    SpectrumAverageBuffer class handles the recording of spatial data during inference. Performs Welford reduction on the fly during inference
+    Record longitude Fourier power by latitude and order for the target and each ensemble member.
+
+    The buffer weights the power by the cosine of latitude and accumulates its
+    mean and variance across initial conditions at each forecast lead time.
 
     Parameters
     ============
     num_rollout_steps : int
-        Number of total rollout steps
+        Number of forecast lead times.
+    rollout_dt : int
+        Hours between consecutive forecast steps.
     grid : torch_harmonics.RegularGridS2 or makani.utils.grids.PlanarGrid
         the grid of the output, see :func:`makani.utils.grids.make_grid`
+    ensemble_size : int
+        Number of ensemble members on this ensemble rank.
     channel_names : List[str]
         list of all the channel names in the output
     lat_lon: Tuple[List[float], List[float]]
@@ -1578,6 +1610,8 @@ class ZonalSpectrumAverageBuffer(MeanStdBuffer):
         List of channels to be recorded
     output_file: str, optional
         Outputfile to write to
+    spatial_distributed : bool, optional
+        Use the spatial decomposition of the longitude orders and latitudes.
     """
 
     def __init__(

@@ -21,29 +21,29 @@ from contextlib import contextmanager
 @contextmanager
 def rng_context(cpu_rng: torch.Generator, device_rng: Optional[torch.Generator] = None):
     """
-    Context manager for temporarily setting CPU and device RNG states.
+    Run with the supplied generators as the temporary global RNG sources.
 
-    This context manager allows you to temporarily set specific RNG states
-    for reproducibility, then automatically restore the original global states.
+    On exit, save the advanced states back to the supplied generators and
+    restore the original global RNG states.
 
     Parameters
     ----------
-    cpu_rng_state : torch.Tensor
-        CPU RNG state to set temporarily
-    device_rng_state : torch.Tensor, optional
-        Device (CUDA) RNG state to set temporarily. Uses current device.
+    cpu_rng : torch.Generator
+        Generator supplying the temporary CPU RNG state.
+    device_rng : torch.Generator, optional
+        Generator supplying the temporary RNG state for the current CUDA device.
+        Used when CUDA is available.
 
     Examples
     --------
-    >>> # Save current states
-    >>> cpu_state = torch.get_rng_state()
-    >>> device_state = torch.cuda.get_rng_state()
-    >>>
-    >>> # Later, temporarily use those states
-    >>> with rng_context(cpu_state, device_state):
-    >>>     # Code here uses the provided RNG states
-    >>>     x = torch.randn(10)
-    >>> # Original RNG states are restored here
+    >>> original_state = torch.get_rng_state()
+    >>> generator = torch.Generator().manual_seed(42)
+    >>> with rng_context(generator):
+    ...     sample = torch.randn(4)
+    >>> torch.equal(sample, torch.randn(4, generator=torch.Generator().manual_seed(42)))
+    True
+    >>> torch.equal(original_state, torch.get_rng_state())
+    True
     """
 
     # Backup and set CPU RNG state

@@ -46,22 +46,20 @@ def rechunk(
     overwrite: Optional[bool] = False,
     entry_key: Optional[str] = "fields",
 ):
-    """Function to reformat HDF5 dataset, e.g. enabling chunking or compression.
-
-    ...
+    """Rewrite HDF5 files with the requested layout, chunking and compression.
 
     Parameters
     ----------
     input_dir : str
         directory to where the dataset files are located which are to be converted.
-    output_dor : str
-        directory to where the converted files will be written to. The filename will be the same as the unconverted files.
+    output_dir : str
+        Directory for the converted files. Each file keeps its original name.
     chunksize : str
         Chunksize specified as string for the HDF5 dataset in the new file, The following values are supported:
-        none: no chunking, the whole dataset is in a single chunk
+        none: use the HDF5 default layout, which is contiguous when neither chunking nor compression is required.
         auto: use HDF5 automatic chunking.
         <some number>MB: chunks of at most <some number> megabytes, splitting the outermost dimensions first
-        (chunk_0, chunk_1, chunk_2, chunk_3): set chunk size independently for the individual dimensions.
+        Comma-separated integers, for example ``"100,1,90,180"``, set the chunk size per dimension.
         The chunk dimensions refer to the output layout, i.e. NHWC if transpose is set.
     compression_mode : str
         Compression mode for the HDF5 dataset. Supported values are:

@@ -55,8 +55,8 @@ def compute_residual(tdata, z_idx, t_idx, q_idx, coeffs, q_prefact):
 
     Args:
         tdata:     (B, C, H, W) physical fields.
-        z_idx/t_idx: channel indices of the matching geopotential/temperature levels
-                   (descending pressure), length L.
+        z_idx:     geopotential channel indices in descending pressure order, length L.
+        t_idx:     temperature channel indices in the same pressure order, length L.
         q_idx:     channel indices of the matching specific-humidity levels, or None (dry).
         coeffs:    (L-1,) tensor of c_i.
         q_prefact: epsilon in Tv = T(1 + eps q).

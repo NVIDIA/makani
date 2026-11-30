@@ -479,18 +479,16 @@ class SphericalFourierNeuralOperatorNet(nn.Module):
     r"""
     Spherical Fourier Neural Operator (SFNO).
 
-    An encoder-processor-decoder network in which all spatial mixing happens in
-    spherical harmonic space. The encoder lifts input variables to ``embed_dim``
-    channels, a stack of :class:`NeuralOperatorBlock` layers evolves them, and
-    the decoder projects back to ``out_chans``. Because the transforms are
-    spherical rather than planar, the operator respects the geometry of the
-    globe -- no pole artifacts and no seam at the dateline -- which is what
-    makes the rollouts stable over long horizons.
+    An encoder-processor-decoder network with spectral spatial mixing.
+    The encoder lifts input variables to ``embed_dim`` channels, a stack of
+    :class:`NeuralOperatorBlock` layers evolves them, and the decoder projects
+    back to ``out_chans``. The spectral transforms are spherical harmonics on
+    the sphere or Fourier transforms on the periodic plane.
 
-    The first block downsamples from the input grid to an internal grid reduced
-    by ``scale_factor``, the interior blocks operate at that resolution, and the
-    last block maps back to the output grid. Spectral truncation is controlled
-    by ``hard_thresholding_fraction`` or by ``max_modes`` directly.
+    With multiple blocks, the first maps to an internal grid reduced by
+    ``scale_factor``, the interior blocks stay on that grid, and the last maps
+    to the output grid. A single block maps directly from input to output.
+    Spectral truncation uses ``hard_thresholding_fraction`` or ``max_modes``.
 
     Parameters
     ----------
@@ -537,7 +535,8 @@ class SphericalFourierNeuralOperatorNet(nn.Module):
     encoder_layers : int, optional
         Number of hidden layers in the encoder and decoder, by default ``1``.
     pos_embed : str, optional
-        Position embedding type, by default ``"none"``.
+        ``"direct"`` learns a grid-space embedding and ``"frequency"`` learns
+        spectral coefficients. The default is ``"none"``.
     pos_drop_rate : float, optional
         Dropout applied after the position embedding, by default ``0.0``.
     path_drop_rate : float, optional
@@ -545,17 +544,19 @@ class SphericalFourierNeuralOperatorNet(nn.Module):
     mlp_drop_rate : float, optional
         Dropout inside the block MLPs, by default ``0.0``.
     normalization_layer : str, optional
-        Normalization used inside the blocks, by default ``"instance_norm"``.
+        Normalization on each block's filter output grid, by default
+        ``"instance_norm"``.
     max_modes : (int, int), optional
         Explicit spectral truncation as ``(lmax, mmax)``. Overrides
         ``hard_thresholding_fraction`` when given. With the spherical transform,
         ``mmax`` is capped at ``lmax``, since there are no orders ``m >= lmax``.
     hard_thresholding_fraction : float, optional
-        Fraction of the available modes retained, by default ``1.0``.
+        Fraction of the internal grid's candidate modes retained, by default
+        ``1.0``. For SHTs, the automatic degree cutoff also respects the
+        forward-transform limits on the input and internal grids.
     big_skip : bool, optional
-        Add a skip connection from the network input to the decoder input, by
-        default ``True``. Lets the network predict a correction rather than the
-        full field.
+        Add a pointwise projection of the network input to the decoded output,
+        by default ``True``. Resample the input first if the output resolution differs.
     rank : float, optional
         Accepted for config compatibility; currently unused.
     separable : bool, optional
@@ -814,8 +815,10 @@ class SphericalFourierNeuralOperatorNet(nn.Module):
         max_modes=None,
     ):
         """
-        Initialize the spectral transforms on the model's grids, based on the maximum number of modes to keep.
-        Handles the computation of local image shapes and domain parallelism.
+        Build the transforms and record the local grid shapes for spatial parallelism.
+
+        With automatic spherical truncation, cap the degree cutoff for the
+        forward transforms on both the input and processor grids.
         """
 
         if max_modes is not None:

@@ -353,6 +353,7 @@ class EarthAttention3D(nn.Module):
         qk_scale (float | None, optional): Override default qk scale of head_dim ** -0.5 if set
         attn_drop (float, optional): Dropout ratio of attention weight. Default: 0.0
         proj_drop (float, optional): Dropout ratio of output. Default: 0.0
+        use_sdpa (bool, optional): Use PyTorch scaled dot-product attention. Default: True.
     """
 
     def __init__(
@@ -618,6 +619,8 @@ class Transformer3DBlock(nn.Module):
         drop_path (float, optional): Stochastic depth rate. Default: 0.0
         act_layer (nn.Module, optional): Activation layer. Default: nn.GELU
         norm_layer (nn.Module, optional): Normalization layer.  Default: nn.LayerNorm
+        checkpointing_level (int, optional): Checkpoint the first normalization and attention
+            at level 1 or higher, and the MLP at level 2 or higher. Default: 0.
     """
 
     def __init__(
@@ -783,6 +786,7 @@ class FuserLayer(nn.Module):
         attn_drop (float, optional): Attention dropout rate. Default: 0.0
         drop_path (float | tuple[float], optional): Stochastic depth rate. Default: 0.0
         norm_layer (nn.Module, optional): Normalization layer. Default: nn.LayerNorm
+        checkpointing_level (int, optional): Checkpointing level passed to every block. Default: 0.
     """
 
     def __init__(

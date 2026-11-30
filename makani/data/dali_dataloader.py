@@ -13,13 +13,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The DALI training dataloader.
+"""The DALI training and evaluation dataloader.
 
 Wraps :class:`~makani.data.sample_source.SampleSource` in a DALI
-pipeline: the source assembles one window at a time in a python worker, and DALI
-batches it, moves it to the GPU and applies normalization there. Which files the
-samples come from is the backends' concern, and how a window is built is the
-source's; this module is the pipeline around them.
+pipeline. The source assembles windows in Python workers. DALI batches the
+windows and applies any requested normalization on the selected CPU or GPU.
+Evaluation can read a window across files with continuous timestamps. Training
+keeps windows within a file to preserve the sample order used by checkpoints.
 
 Two things are worth knowing about it. The pipeline can be checkpointed mid-epoch
 and rebuilt from that state, which is what lets a training run resume without
@@ -66,19 +66,17 @@ _DATALOADER_STATE_VERSION = 2
 
 
 class DaliDataloader(object):
-    """Feeds batches to training, reading through a dataset backend.
+    """Feed input and target windows to training or evaluation.
 
     Iterating yields batch dicts, see :mod:`makani.data.batch`, with
-    the zenith angle among the dynamic features when it was asked for. The pipeline
-    produces them as positional outputs, in the order of
-    :meth:`~makani.data.sample_source.SampleSource.output_layout`, and
-    names them on the way out. Normalization happens in the pipeline, the grid
-    conversion right after it, both on the device, so what comes out is ready for
-    the model.
+    timestamps and any requested zenith angles. The source defines the order
+    and names of the pipeline outputs in
+    :meth:`~makani.data.sample_source.SampleSource.outputs`. The loader converts
+    the fields and zenith angles to the model grid after the pipeline yields them.
 
     Built from ``params``, which names the dataset and its layout, the channels,
     the window geometry and the decomposition. Set
-    ``checkpoint_dataloader_state`` to make the pipeline resumable.
+    ``checkpoint_dataloader_state=False`` to disable the resumable pipeline.
     """
 
     def get_pipeline(self, checkpoint: Optional[bytes] = None):

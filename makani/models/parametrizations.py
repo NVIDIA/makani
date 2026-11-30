@@ -250,9 +250,11 @@ class ConstraintsWrapper(nn.Module):
     manifold after the forward pass, so the prediction is physically consistent
     by construction rather than only approximately so through the loss.
 
-    Can either wrap a model (constraints applied to its output) or act
-    standalone on a tensor, which is useful for post-processing predictions
-    produced elsewhere.
+    Can wrap a model or constrain a supplied tensor. The constraints expect
+    fields in the dataset's normalization and use ``bias`` and ``scale`` to
+    evaluate physical relations in physical units. A caller using history
+    normalization can restore the dataset's normalization with
+    ``output_transform`` before the constraints run.
 
     ``constraints`` is a list of dicts, applied in order, e.g.::
 
@@ -273,11 +275,9 @@ class ConstraintsWrapper(nn.Module):
         Names of the output channels, used to locate the variables each
         constraint acts on.
     bias : torch.Tensor
-        Normalization bias of the output channels. Needed because constraints
-        are physical relations and must be applied in physical units, not
-        normalized ones.
+        Dataset normalization bias of the output channels.
     scale : torch.Tensor
-        Normalization scale of the output channels.
+        Dataset normalization scale of the output channels.
     model_handle : callable, optional
         Zero-argument factory returning a model to wrap. If omitted, the
         wrapper applies the constraints directly to its input.
@@ -292,7 +292,7 @@ class ConstraintsWrapper(nn.Module):
     Notes
     -----
     ``"hydrostatic_balance"`` is a reparametrization: the model predicts a
-    reduced set of ``N_in_channels`` channels (``T_0``, the geopotentials, the
+    reduced set of channels (``T_0``, the geopotentials, the
     humidities for the moist formula and the remaining channels), which it
     expands to the full channel set. Constraints listed before it act on the
     reduced channels, constraints after it on the full ones. The order matters:
@@ -393,9 +393,11 @@ class ConstraintsWrapper(nn.Module):
             :class:`~makani.models.model_input.ModelInput` if it takes one, see
             :attr:`takes_model_input`; otherwise the field to constrain directly.
         output_transform : callable, optional
-            Applied to the raw prediction before any output constraints. For
-            hydrostatic balance, receives the full output indices of the
-            reduced prediction as ``channel_indices``.
+            Transform the prediction or supplied field before constraints run.
+            A wrapped model with its own output constraints receives the
+            callback so it can apply it before those constraints. For
+            hydrostatic balance, the callback receives the indices of the
+            reduced channels in the full output as ``channel_indices``.
 
         Returns
         -------

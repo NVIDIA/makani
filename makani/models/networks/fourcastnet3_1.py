@@ -392,6 +392,10 @@ class NeuralOperatorBlock(nn.Module):
         ``240``.
     checkpointing_level : int, optional
         Gradient checkpointing aggressiveness, by default ``0``.
+    bias : bool, optional
+        Whether the convolution carries a bias, by default ``False``.
+    fused : bool, optional
+        Use the fused DISCO convolution in local blocks, by default ``False``.
     """
 
     def __init__(
@@ -802,8 +806,11 @@ class AtmoSphericNeuralOperatorNet31(nn.Module):
         lmax=None,
     ):
         """
-        Initialize the spectral transforms based on the maximum number of modes to keep. Handles the computation
-        of local image shapes and domain parallelism.
+        Build the processor's SHT pair with equal degree and order cutoffs.
+
+        If ``lmax`` is omitted, scale the historical input-grid bandlimit by
+        ``hard_thresholding_fraction``, then apply the processor grid's forward
+        SHT degree limit on Legendre-Gauss and Lobatto grids.
         """
 
         # precompute the cutoff frequency on the sphere
@@ -1014,6 +1021,7 @@ class AtmoSphericNeuralOperatorNet31(nn.Module):
 
         Runs SST imputation, encodes the auxiliary channels, encodes the
         prognostic channels, applies the processor blocks, and decodes.
+        The big skip adds the latest state of the window in ``channel_names`` order.
 
         Parameters
         ----------

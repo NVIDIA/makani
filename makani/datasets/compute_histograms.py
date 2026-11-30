@@ -203,34 +203,23 @@ def compute_histograms(
     nbins: Optional[int] = 100,
     batch_size: Optional[int] = 16,
 ):
-    """Function to compute histograms for all variables of a makani HDF5 dataset.
+    """Compute quadrature-weighted histograms for a Makani HDF5 dataset.
 
-    This function reads data from input_path and computes histograms based on number of bins specified.
-    The results are stored in histograms.h5 located in the output_dir.
-
-    All histograms are weighted by spherical quadrature weights.
-
-    It runs serially, or in parallel under mpirun where mpi4py is installed, see :mod:`makani.datasets.parallel`.
-    ...
+    Write ``histograms.h5`` in ``output_dir``. For parallel execution under
+    ``mpirun``, see :mod:`makani.datasets.parallel`.
 
     Parameters
     ----------
-    input_path : str
-        Path which hosts the HDF5 files to compute the statistics on. Note, this routine supports virtual datasets generated with makani.datasets.concatenate_dataset.
-        If you want to use a concatenated dataset, please specify the full path including the filename, e.g. <path-to-data>/train.h5v. In this case,
-        the routine will ignore all the other files in the same folder.
-    output_path : str
-        Output path to specify where to store the computed statistics.
-    stats_dir : str
-        Path which contains the stats computed by makani.datasets.compute_stats.
+    input_dir : str
+        Directory whose entries are the HDF5 datasets to process.
+    output_dir : str
+        Directory for the output file.
+    stats_dir : str or None
+        Directory containing ``global_means.npy`` and ``global_stds.npy``.
+        Pass ``None`` to use the stored field values directly.
     metadata_file : str
-        name of the file to read metadata from. The metadata is a json file, and after reading it should be a
-        dictionary containing metadata describing the dataset. Most important entries are:
-        dhours: distance between subsequent samples in hours
-        coords: this is a dictionary which contains two lists, latitude and longitude coordinates in degrees as well as channel names.
-        Example: coords = dict(lat=[-90.0, ..., 90.], lon=[0, ..., 360], channel=["t2m", "u500", "v500", ...])
-        Note that the number of entries in coords["lat"] has to match dimension -2 of the dataset, and coords["lon"] dimension -1.
-        The length of the channel names has to match dimension -3 (or dimension 1, which is the same) of the dataset.
+        JSON metadata file with channel names in ``coords["channel"]`` and
+        the quadrature grid type in ``coords["grid_type"]``.
     nbins : int
         Number of bins used for the histogram. If a number < 1 is specified, the number of bins is automatically computed based on the data.
     batch_size : int

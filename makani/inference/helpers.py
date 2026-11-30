@@ -27,6 +27,16 @@ def split_list(lst: Sequence[int], nchunks: int) -> List[List[int]]:
 
 
 class SortedIndexSampler(tud.Sampler[List[int]]):
+    """Yield batches of dataset indices in rollout order.
+
+    Each group starts with a batch of initial window indices, followed by the
+    same batch shifted by ``rollout_dt`` per forecast step. By default, each
+    initial index is checked against the exclusive limit ``maxind`` before
+    batching so that every retained rollout can finish. With
+    ``incomplete_rollouts=True``, a batch stops when any of its indices reaches
+    the limit. ``num_samples`` counts initial conditions with a schedule.
+    """
+
     def __init__(
         self,
         indices: Union[List[int], Tensor],
@@ -98,10 +108,11 @@ def compute_inference_range(
         - ``dhours: int``
         - ``start_date``, ``end_date`` (datetimes spanning all available timestamps)
 
-    Returns ``(start_index, end_index, step, resolved_start_date, resolved_end_date)``,
-    where the resolved dates are the dataset's actual timestamps at the resolved
-    indices (i.e. canonical, snapped to dataset cadence). The end index is exclusive.
-    Without an explicit end date, the range includes the dataset's last timestamp.
+    Returns ``(start_index, end_index, step, resolved_start_date, resolved_end_date)``.
+    The start date resolves to the timestamp at ``start_index``. An explicit end
+    date resolves to the timestamp at the exclusive ``end_index``. With an
+    omitted end date, ``resolved_end_date`` is the final dataset timestamp and
+    ``end_index`` is one past its index.
 
     Raises:
         IndexError: if either supplied date falls outside the dataset's coverage.
