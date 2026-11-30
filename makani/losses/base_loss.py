@@ -274,10 +274,12 @@ def root_with_zero_grad(power: torch.Tensor, p: float = 2.0) -> torch.Tensor:
     nonzero power keeps its usual root and derivative.
     """
     if p <= 1.0:
-        return power.pow(1.0 / p)
-    zero = power == 0.0
-    safe_power = torch.where(zero, 1.0, power)
-    return torch.where(zero, 0.0, safe_power.pow(1.0 / p))
+        root = power.pow(1.0 / p)
+    else:
+        zero = power == 0.0
+        safe_power = torch.where(zero, 1.0, power)
+        root = torch.where(zero, 0.0, safe_power.pow(1.0 / p))
+    return root
 
 
 def clamped_sqrt(power: torch.Tensor) -> torch.Tensor:
