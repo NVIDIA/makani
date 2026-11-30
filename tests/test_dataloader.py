@@ -570,26 +570,11 @@ class DataLoaderBase:
                 break
 
     def _test_dali_temporal_window_across_year_boundary_no_duplicates(self):
-        """
-        DALI path, eval mode on the 2-year training set with n_future > 0.
-
-        Invariants on a full non-shuffled epoch:
-          1) every loaded sample is distinct, and
-          2) the loaded set equals direct HDF5 reads of the indices the
-             loader claims to visit (loader.extsource.indices_select).
-
-        (1) catches the original failure mode: a per-year clamp in
-        SampleSource.__call__ that silently maps indices near a year boundary
-        to the same frame, producing duplicates.  (2) additionally catches
-        a regression where the clamp returned a fixed-but-different frame
-        (no duplicates but every sample wrong) and other indexing slips
-        that uniqueness alone would miss.  The test stats fixture is
-        zero-mean / unit-std (testutils.py:311-315) so zscore is a
-        pass-through and the loader's float32 output equals on-disk bytes.
-        """
+        """Check the full evaluation epoch and both windows at a continuous year boundary."""
         params = copy.deepcopy(self.params)
         params.multifiles = False
-        params.valid_autoreg_steps = 3  # n_future=3 in eval mode
+        params.n_history = 1
+        params.valid_autoreg_steps = 3
         params.batch_size = 1
 
         loader, _, _ = self._get_dataloader(
@@ -600,28 +585,26 @@ class DataLoaderBase:
             dali_device=self.dali_device,
         )
 
-        fingerprints = []
-        for token in loader:
-            inp = token[INPUT]
-            for b in range(inp.shape[0]):
-                fingerprints.append(inp[b].cpu().numpy().tobytes())
+        history = params.dt * params.n_history
+        future = params.dt * (params.valid_autoreg_steps + 1)
+        expected_indices = range(history, self.num_train - future)
+        np.testing.assert_array_equal(loader.extsource.indices_select, expected_indices)
 
-        unique = len(set(fingerprints))
-        total = len(fingerprints)
-        self.assertEqual(
-            unique,
-            total,
-            f"{total - unique} duplicate samples in a non-shuffled DALI epoch " f"(total={total}, unique={unique}).",
-        )
+        boundary = loader.extsource.file_offsets[1]
+        # The statistics fixture makes z-score normalization a pass-through.
+        for idx, token in zip(expected_indices, loader, strict=True):
+            inp = token[INPUT][0].cpu().numpy()
+            expected = self._get_sample(params.train_data_path, idx)
+            np.testing.assert_array_equal(inp[-1], expected, err_msg=f"initial condition {idx}")
 
-        expected = {
-            self._get_sample(params.train_data_path, int(idx)).tobytes() for idx in loader.extsource.indices_select
-        }
-        self.assertEqual(
-            set(fingerprints),
-            expected,
-            "loaded samples do not match direct HDF5 reads of indices_select",
-        )
+            if idx - history < boundary <= idx + future:
+                with self.subTest(sample_idx=idx):
+                    input_indices = range(idx - history, idx + 1, params.dt)
+                    target_indices = range(idx + params.dt, idx + future + 1, params.dt)
+                    expected_inp = np.stack([self._get_sample(params.train_data_path, step) for step in input_indices])
+                    expected_tar = np.stack([self._get_sample(params.train_data_path, step) for step in target_indices])
+                    np.testing.assert_array_equal(inp, expected_inp)
+                    np.testing.assert_array_equal(token[TARGET][0].cpu().numpy(), expected_tar)
 
     def _test_dali_parallel_workers_full_epoch_coverage(self, num_workers):
         """

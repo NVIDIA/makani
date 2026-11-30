@@ -81,7 +81,9 @@ class SampleSource(object):
         Samples that constitute an epoch, when it should differ from the dataset
         size.
     train : bool
-        Whether to shuffle. Evaluation walks the dataset in order.
+        Whether to shuffle. Training windows stay within one file to preserve
+        checkpoint ordering. Evaluation walks the dataset in order and can
+        cross file boundaries where the sample cadence is continuous.
     batch_size, dt, dhours, n_history, n_future : int
         Sample geometry: batch size, stride between timesteps in samples, hours
         between samples, and how many steps of past and future a window carries.
