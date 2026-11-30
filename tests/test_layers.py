@@ -398,16 +398,17 @@ class TestLayers(unittest.TestCase):
 
     @parameterized.expand(
         [
-            (filter_type, inp_shape, out_shape)
+            (filter_type, inp_shape, out_shape, mmax)
             for filter_type in ("linear", "nonlinear")
             for inp_shape, out_shape in (((18, 30), (8, 12)), ((8, 12), (18, 30)))
+            for mmax in (4, 7)
         ]
     )
-    def test_planar_spectral_filter_preserves_amplitude_across_grids(self, filter_type, inp_shape, out_shape):
+    def test_planar_spectral_filter_preserves_amplitude_across_grids(self, filter_type, inp_shape, out_shape, mmax):
         from makani.models.common import InverseRealFFT2, RealFFT2, SpectralAttention, SpectralConv
 
-        forward = RealFFT2(make_grid(inp_shape, "euclidean"), lmax=5, mmax=4)
-        inverse = InverseRealFFT2(make_grid(out_shape, "euclidean"), lmax=5, mmax=4)
+        forward = RealFFT2(make_grid(inp_shape, "euclidean"), lmax=5, mmax=mmax)
+        inverse = InverseRealFFT2(make_grid(out_shape, "euclidean"), lmax=5, mmax=mmax)
         bias = 0.25 if filter_type == "linear" else 0.0
         if filter_type == "linear":
             layer = SpectralConv(forward, inverse, 1, 1, bias=True).to(self.device)
@@ -424,7 +425,11 @@ class TestLayers(unittest.TestCase):
             h, w = shape
             y = (2.0 * torch.pi / h) * torch.arange(h, device=self.device).reshape(-1, 1)
             x = (2.0 * torch.pi / w) * torch.arange(w, device=self.device)
-            return (1.5 + 0.25 * y.cos() + 0.5 * x.sin()).reshape(1, 1, h, w)
+            values = 1.5 + 0.25 * y.cos() + 0.5 * x.sin()
+            if mmax == 7:
+                # Mode six is Nyquist on the 12-longitude grid and an ordinary mode on the larger grid.
+                values = values + (6 * x).cos()
+            return values.reshape(1, 1, h, w)
 
         x = field(inp_shape).requires_grad_()
         expected = field(out_shape)
