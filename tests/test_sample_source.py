@@ -282,16 +282,11 @@ class _BaseESTests:
     Subclasses must implement:
         _make(**overrides)             → ES backed by standard random dataset
         _make_distinctive(**overrides) → ES backed by distinctive-channel dataset
-        _expected_n_valid(dt, n_history, n_future)
-                                       → number of usable samples for the
-                                         given window config.  Differs between
-                                         backends because SampleSource drops
-                                         windows that cross year boundaries
-                                         while SampleSource does not.
     """
 
     def _expected_n_valid(self, dt, n_history, n_future):
-        raise NotImplementedError
+        window = dt * (n_history + n_future + 1)
+        return max(0, _N_TOTAL - window)
 
     @property
     def expected_n_valid(self):
@@ -795,8 +790,7 @@ class _BaseESTests:
     def test_window_exclusion_various_settings(self):
         """
         Vary dt, n_history, and n_future.  For every combination
-          1. n_samples_total must match the backend-specific formula
-             (dir-based drops the window per year; concat drops it once),
+          1. n_samples_total must leave room for history and targets at the ends of the dataset,
           2. walking the full non-shuffled epoch must yield unique samples
              (no silent per-year clamp).
         """
@@ -847,11 +841,6 @@ class TestMakaniHDF5(_BaseESTests, unittest.TestCase):
     produces the same two-year training layout used by the other dataloader tests.
     """
 
-    def _expected_n_valid(self, dt, n_history, n_future):
-        # window must sit inside one year
-        window = dt * (n_history + n_future + 1)
-        return sum(max(0, _N_PER_YEAR - window) for _ in range(len(_YEARS)))
-
     def setUp(self):
         self._tmpdir = tempfile.TemporaryDirectory()
         self._train_path, *_ = init_hdf5_dataset(self._tmpdir.name)
@@ -880,15 +869,29 @@ class TestMakaniHDF5(_BaseESTests, unittest.TestCase):
         with self.assertRaises(IOError):
             _make_source(os.path.join(self._tmpdir.name, "does_not_exist"))
 
+    def test_eval_cross_year_windows_match_concat(self):
+        with tempfile.TemporaryDirectory() as directory:
+            split_path, *_, concat_path = init_hdf5_dataset(directory, create_concat=True)
+            kwargs = dict(dt=2, n_history=2, n_future=3, in_channels=[2, 0], out_channels=[1, 0], zenith_angle=True)
+            split = _make_source(split_path, **kwargs)
+            concat = _make_source(concat_path, **kwargs)
+
+            np.testing.assert_array_equal(split.indices_select, concat.indices_select)
+            boundary = split.file_offsets[1]
+            crossing = np.arange(boundary - split.dt * (split.n_future + 1), boundary + split.dt * split.n_history)
+            for sample_idx in crossing:
+                with self.subTest(sample_idx=sample_idx):
+                    index = int(np.searchsorted(concat.indices_select, sample_idx))
+                    info = _SampleInfo(idx_in_epoch=index, epoch_idx=0, iteration=index)
+                    for actual, expected in zip(split(info), concat(info)):
+                        np.testing.assert_array_equal(actual, expected)
+
+            train = _make_source(split_path, train=True, **kwargs)
+            self.assertFalse(np.isin(crossing, train.indices_select).any())
+
 
 class TestMakaniConcat(_BaseESTests, unittest.TestCase):
     """Tests for SampleSource (single concatenated HDF5 file)."""
-
-    def _expected_n_valid(self, dt, n_history, n_future):
-        # single contiguous file: samples_start=dt*n_history, samples_end
-        # trims dt*(n_future+1) off the global tail
-        window = dt * (n_history + n_future + 1)
-        return max(0, _N_TOTAL - window)
 
     def setUp(self):
         self._tmpdir = tempfile.TemporaryDirectory()
@@ -938,10 +941,6 @@ class TestMakaniZarr(_BaseESTests, unittest.TestCase):
     ``(time, channels, lat, lon)`` per year file.
     """
 
-    def _expected_n_valid(self, dt, n_history, n_future):
-        window = dt * (n_history + n_future + 1)
-        return sum(max(0, _N_PER_YEAR - window) for _ in range(len(_YEARS)))
-
     def setUp(self):
         self._tmpdir = tempfile.TemporaryDirectory()
         self._train_path, *_ = init_zarr_dataset(self._tmpdir.name)
@@ -973,10 +972,6 @@ class TestArcoWB2(_BaseESTests, unittest.TestCase):
     at init time and builds the variable→level conversion table from
     ``channel_names``.
     """
-
-    def _expected_n_valid(self, dt, n_history, n_future):
-        window = dt * (n_history + n_future + 1)
-        return sum(max(0, _N_PER_YEAR - window) for _ in range(len(_YEARS)))
 
     def setUp(self):
         self._tmpdir = tempfile.TemporaryDirectory()
@@ -1137,6 +1132,29 @@ class TestPartialYearTimestamps(unittest.TestCase):
                 exp_inp, exp_tar = self._expected(file_idx, local_idx, n_history=1, n_future=1)
                 self.assertTrue(compare_arrays("input times", inp_time, exp_inp, atol=0.0, rtol=0.0, shape_check=True))
                 self.assertTrue(compare_arrays("target times", tar_time, exp_tar, atol=0.0, rtol=0.0, shape_check=True))
+
+    def test_eval_excludes_gaps_and_configured_boundaries(self):
+        # Add a third file whose first day is missing. The first seam has a regular cadence.
+        third_year = _YEARS[0] + 2
+        start = dt.datetime(third_year, 1, 2, tzinfo=dt.timezone.utc)
+        timestamps = start.timestamp() + np.arange(10, dtype=np.float64) * _DHOURS * 3600
+        with h5py.File(os.path.join(self.root, f"{third_year}.h5"), "w") as f:
+            fields = f.create_dataset(H5_PATH, (len(timestamps), _N_CH, _IMG_H, _IMG_W), dtype=np.float32)
+            scale = f.create_dataset("timestamp", data=timestamps)
+            scale.make_scale("timestamp")
+            fields.dims[0].attach_scale(scale)
+
+        es = _make_source(self.root, n_history=1, n_future=1)
+        first, second = es.file_offsets[1:]
+        self.assertTrue(np.isin(np.arange(first - 2, first + 1), es.indices_select).all())
+        self.assertFalse(np.isin(np.arange(second - 2, second + 1), es.indices_select).any())
+        self.assertIn(second - 3, es.indices_select)
+        self.assertIn(second + 1, es.indices_select)
+
+        boundary = es.timestamps[first].isoformat()
+        limited = _make_source(self.root, n_history=1, n_future=1, timestamp_boundary_list=[boundary])
+        expected = es.indices_select[~np.isin(es.indices_select, np.arange(first - 2, first + 1))]
+        np.testing.assert_array_equal(limited.indices_select, expected)
 
     def test_returned_times_match_the_first_sample(self):
         es = _make_source(self.root, n_history=1, n_future=1)

@@ -41,6 +41,7 @@ import logging
 import math
 import time
 from bisect import bisect_right
+from datetime import timedelta
 from itertools import accumulate
 from typing import Optional
 
@@ -80,7 +81,9 @@ class SampleSource(object):
         Samples that constitute an epoch, when it should differ from the dataset
         size.
     train : bool
-        Whether to shuffle. Evaluation walks the dataset in order.
+        Whether to shuffle. Training windows stay within one file to preserve
+        checkpoint ordering. Evaluation walks the dataset in order and can
+        cross file boundaries where the sample cadence is continuous.
     batch_size, dt, dhours, n_history, n_future : int
         Sample geometry: batch size, stride between timesteps in samples, hours
         between samples, and how many steps of past and future a window carries.
@@ -280,16 +283,19 @@ class SampleSource(object):
         else:
             self.indices_select = self.indices_full.copy()
 
-        # a window is read from one file, so it has to sit inside one: an index
-        # whose window would cross a file boundary is dropped rather than clamped,
-        # since clamping would silently return duplicate samples
-        file_offsets = np.asarray(self.file_offsets)
-        samples_per_file = np.asarray(self.n_samples_year)
-        file_idx = np.searchsorted(file_offsets, self.indices_select, side="right") - 1
-        local_idx = self.indices_select - file_offsets[file_idx]
-        lengths = samples_per_file[file_idx]
-        fits = (local_idx >= self.dt * self.n_history) & (local_idx + self.dt * (self.n_future + 1) <= lengths - 1)
-        self.indices_select = self.indices_select[fits]
+        # Keep the training index sequence so existing loader checkpoints can resume.
+        # In eval, a file boundary only matters if it interrupts the sample cadence.
+        file_boundaries = np.asarray(self.file_offsets[1:], dtype=np.int64)
+        if not self.train:
+            times = np.asarray(self.timestamps)
+            gaps = times[file_boundaries] - times[file_boundaries - 1]
+            file_boundaries = file_boundaries[gaps != timedelta(hours=self.dhours)]
+
+        first = self.indices_select - self.dt * self.n_history
+        last = self.indices_select + self.dt * (self.n_future + 1)
+        first_segment = np.searchsorted(file_boundaries, first, side="right")
+        last_segment = np.searchsorted(file_boundaries, last, side="right")
+        self.indices_select = self.indices_select[first_segment == last_segment]
 
     def _initialize_dataset_properties(self, enable_logging, timestamp_boundary_list):
         self.file_offsets = list(accumulate(self.n_samples_year, lambda a, b: a + b))[:-1]
@@ -411,12 +417,35 @@ class SampleSource(object):
                 time.sleep(5)
         raise OSError(f"Unable to retrieve handle for file {file_idx} after {self.num_retries} attempts, aborting.")
 
+    def _read_across_files(self, start, channels, out):
+        # Read as many strided frames as fit in each file directly into the destination.
+        offset = 0
+        while offset < len(out):
+            local_idx, file_idx = self._get_local_year_index_from_global_index(start + offset * self.dt)
+            frames_in_file = (self.n_samples_year[file_idx] - 1 - local_idx) // self.dt + 1
+            count = min(len(out) - offset, frames_in_file)
+            stop = local_idx + (count - 1) * self.dt + 1
+            self._open_with_retries(file_idx)
+            self.backend.read(file_idx, slice(local_idx, stop, self.dt), channels, out=out[offset : offset + count])
+            offset += count
+
     def _read_window(self, file_idx, local_idx):
         input_slice = slice(local_idx - self.dt * self.n_history, local_idx + 1, self.dt)
         target_slice = slice(local_idx + self.dt, local_idx + self.dt * (self.n_future + 1) + 1, self.dt)
 
-        self.backend.read(file_idx, input_slice, self.in_channels_sorted, out=self.inp_buff)
-        self.backend.read(file_idx, target_slice, self.out_channels_sorted, out=self.tar_buff)
+        if input_slice.start < 0:
+            self._read_across_files(
+                self.file_offsets[file_idx] + input_slice.start, self.in_channels_sorted, self.inp_buff
+            )
+        else:
+            self.backend.read(file_idx, input_slice, self.in_channels_sorted, out=self.inp_buff)
+
+        if target_slice.stop > self.n_samples_year[file_idx]:
+            self._read_across_files(
+                self.file_offsets[file_idx] + target_slice.start, self.out_channels_sorted, self.tar_buff
+            )
+        else:
+            self.backend.read(file_idx, target_slice, self.out_channels_sorted, out=self.tar_buff)
 
         return self._reorder_channels(self.inp_buff, self.tar_buff)
 
