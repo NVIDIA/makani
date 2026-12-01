@@ -272,9 +272,15 @@ class TestDistributedLayers(unittest.TestCase):
         #############################################################
         with self.subTest(desc="weight gradients"):
             wgrad_gather_full = self._gather_helper(wgrad_local, **weight_dims)
+            # Each entry sums batch, order and coefficient products, which the w ranks add in another
+            # order. A real weight keeps only the real part of that sum, where its terms can cancel to
+            # an entry far below their size, so bound the error by the largest entry, not each one
+            wgrad_atol = tol * wgrad_full.abs().max().item()
             self.assertTrue(
                 reduce_success(
-                    compare_tensors("weight gradients", wgrad_gather_full, wgrad_full, tol, tol, verbose=verbose),
+                    compare_tensors(
+                        "weight gradients", wgrad_gather_full, wgrad_full, wgrad_atol, tol, verbose=verbose
+                    ),
                     self.device,
                 )
             )
