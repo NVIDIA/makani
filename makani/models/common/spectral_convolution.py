@@ -72,6 +72,10 @@ def inverse_spectral_transform(coeffs, forward_transform, inverse_transform):
     return x
 
 
+# operator types of torch-harmonics' SpectralConvS2
+SPHERICAL_OPERATOR_TYPES = ("complex-degree", "driscoll-healy", "diagonal")
+
+
 def spectral_conv_s2(
     forward_transform,
     inverse_transform,
@@ -80,6 +84,7 @@ def spectral_conv_s2(
     num_groups=1,
     bias=False,
     gain=1.0,
+    operator_type="complex-degree",
 ):
     r"""
     Build the spherical convolution of torch-harmonics on the grids and band of these transforms.
@@ -88,8 +93,17 @@ def spectral_conv_s2(
     :class:`torch_harmonics.distributed.DistributedSpectralConvS2` when the
     transforms are distributed. The layer builds its own transforms; torch-harmonics
     shares their tables with the ones passed here, so this costs no memory. Its
-    weight holds one entry per degree :math:`l`, shared over the orders :math:`m`
-    (``"dhconv"``), which is what makes it a convolution on :math:`S^2`.
+    weight layout is torch-harmonics' ``operator_type``:
+
+    * ``"complex-degree"`` (default) -- a complex channel-mixing matrix per degree
+      :math:`l`, shared over the orders :math:`m`, as makani's earlier
+      ``"dhconv"``, whose checkpoints it loads. It commutes with rotations about
+      the polar axis only.
+    * ``"driscoll-healy"`` -- a real matrix per degree, the convolution on
+      :math:`S^2` of Driscoll and Healy. It is equivariant under all rotations
+      when the band keeps complete degrees and the bias is off, and lets autocast
+      run the contraction in half precision.
+    * ``"diagonal"`` -- a complex matrix per degree and order, real at order zero.
 
     The bias is the spectral bias of torch-harmonics: a learned coefficient per input
     channel and mode, scaled by the integral of that channel over the sphere and added
@@ -113,6 +127,10 @@ def spectral_conv_s2(
         If ``True``, learn the spectral bias described above, by default ``False``.
     gain : float, optional
         Scales the variance of the weight initialization, by default ``1.0``.
+    operator_type : str, optional
+        ``"complex-degree"`` (default), ``"driscoll-healy"`` or ``"diagonal"``;
+        see above. Complex checkpoints do not load into
+        ``"driscoll-healy"``.
 
     Returns
     -------
@@ -123,16 +141,21 @@ def spectral_conv_s2(
     Raises
     ------
     ValueError
-        If the two transforms keep different degrees or orders.
+        If the two transforms keep different degrees or orders, or if
+        ``operator_type`` is unknown.
 
     Notes
     -----
     Under spatial parallelism the weight is split over its degrees on the ``h``
-    ranks, and each ``w`` rank computes the contribution of its own orders to the
-    gradient, so the weight is shared over ``w`` with a sum. The spectral bias is
-    split over degrees on ``h`` and orders on ``w``. Both are replicated over
-    ``matmul``.
+    ranks. With one weight per degree, each ``w`` rank computes the contribution
+    of its own orders to the gradient, so the weight is shared over ``w`` with a
+    sum. The ``"diagonal"`` weight is split over its orders on ``w`` too. The
+    spectral bias is split over degrees on ``h`` and orders on ``w``. Both are
+    replicated over ``matmul``.
     """
+    if operator_type not in SPHERICAL_OPERATOR_TYPES:
+        raise ValueError(f"operator_type must be one of {SPHERICAL_OPERATOR_TYPES}, not '{operator_type}'")
+
     if (forward_transform.lmax, forward_transform.mmax) != (inverse_transform.lmax, inverse_transform.mmax):
         raise ValueError(
             f"the forward transform keeps lmax={forward_transform.lmax}, mmax={forward_transform.mmax}, "
@@ -150,14 +173,20 @@ def spectral_conv_s2(
         bias=bias,
         lmax=inverse_transform.lmax,
         mmax=inverse_transform.mmax,
+        operator_type=operator_type,
     )
 
     with torch.no_grad():
         conv.weight.mul_(math.sqrt(gain))
 
-    # split over the degrees on the h ranks; the w ranks each hold the contribution of their orders
-    conv.weight.is_shared_mp = {"w": "sum", "matmul": "avg"}
-    conv.weight.sharded_dims_mp = [None, None, None, "h"]
+    if operator_type == "diagonal":
+        # split over the degrees on the h ranks and the orders on the w ranks
+        conv.weight.is_shared_mp = {"matmul": "avg"}
+        conv.weight.sharded_dims_mp = [None, None, None, "h", "w"]
+    else:
+        # split over the degrees on the h ranks; the w ranks each hold the contribution of their orders
+        conv.weight.is_shared_mp = {"w": "sum", "matmul": "avg"}
+        conv.weight.sharded_dims_mp = [None, None, None, "h"]
     if bias:
         conv.spectral_bias.is_shared_mp = {"matmul": "avg"}
         conv.spectral_bias.sharded_dims_mp = [None, None, "h", "w"]

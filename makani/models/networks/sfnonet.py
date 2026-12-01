@@ -80,10 +80,12 @@ class SpectralFilterLayer(nn.Module):
         on the plane; ``"non-linear"`` selects
         :class:`~makani.models.common.spectral_convolution.SpectralAttention`.
     operator_type : str, optional
-        Weight layout of the filter, by default ``"dhconv"``. The linear filter
-        on the sphere takes ``"dhconv"`` only, one weight per degree, and on the
-        plane ``"diagonal"`` only, one weight per mode. The non-linear filter
-        takes ``"diagonal"`` or ``"l-dependant"``.
+        Weight layout of the filter, by default ``"complex-degree"``. The linear
+        filter on the sphere takes the operator types of torch-harmonics'
+        spectral convolution, ``"complex-degree"``, ``"driscoll-healy"`` or
+        ``"diagonal"``, see :func:`~makani.models.common.spectral_convolution.spectral_conv_s2`.
+        On the plane it takes ``"diagonal"`` only, one weight per mode. The
+        non-linear filter takes ``"diagonal"`` or ``"l-dependant"``.
     hidden_size_factor : int, optional
         Hidden width multiplier for the nonlinear filter, by default ``1``.
         Ignored by the linear filter.
@@ -114,7 +116,7 @@ class SpectralFilterLayer(nn.Module):
         inverse_transform,
         embed_dim,
         filter_type="linear",
-        operator_type="dhconv",
+        operator_type="complex-degree",
         hidden_size_factor=1,
         rank=1.0,
         complex_activation="real",
@@ -144,11 +146,6 @@ class SpectralFilterLayer(nn.Module):
             )
 
         elif filter_type == "linear" and isinstance(forward_transform, (th.RealSHT, thd.DistributedRealSHT)):
-            if operator_type != "dhconv":
-                raise ValueError(
-                    f"the linear filter on the sphere has one weight per degree, operator_type 'dhconv', "
-                    f"not '{operator_type}'"
-                )
             self.filter = spectral_conv_s2(
                 forward_transform,
                 inverse_transform,
@@ -156,6 +153,7 @@ class SpectralFilterLayer(nn.Module):
                 embed_dim,
                 bias=bias,
                 gain=gain,
+                operator_type=operator_type,
             )
             self.spherical_conv = True
 
@@ -259,7 +257,7 @@ class NeuralOperatorBlock(nn.Module):
     filter_type : str, optional
         ``"linear"`` (default) or ``"non-linear"``; see :class:`SpectralFilterLayer`.
     operator_type : str, optional
-        Weight layout for the spectral filter, by default ``"dhconv"``; see
+        Weight layout for the spectral filter, by default ``"complex-degree"``; see
         :class:`SpectralFilterLayer`.
     mlp_ratio : float, optional
         Hidden width of the MLP as a multiple of ``embed_dim``, by default ``2.0``.
@@ -312,7 +310,7 @@ class NeuralOperatorBlock(nn.Module):
         inverse_transform,
         embed_dim,
         filter_type="linear",
-        operator_type="dhconv",
+        operator_type="complex-degree",
         mlp_ratio=2.0,
         mlp_drop_rate=0.0,
         path_drop_rate=0.0,
@@ -503,9 +501,10 @@ class SphericalFourierNeuralOperatorNet(nn.Module):
     filter_type : str, optional
         ``"linear"`` (default) or ``"non-linear"`` spectral filter.
     operator_type : str, optional
-        Weight layout of the spectral filter, by default ``"dhconv"``
-        (rotationally equivariant); see :class:`SpectralFilterLayer` for the
-        layouts each filter takes.
+        Weight layout of the spectral filter, by default ``"complex-degree"``, a
+        complex weight per degree. ``"driscoll-healy"`` learns a real one, which
+        makes the filter rotationally equivariant. See :class:`SpectralFilterLayer`
+        for the layouts each filter takes.
     inp_shape : (int, int), optional
         Input grid as ``(nlat, nlon)``, by default ``(721, 1440)``.
     out_shape : (int, int), optional
@@ -593,7 +592,7 @@ class SphericalFourierNeuralOperatorNet(nn.Module):
         model_grid_type="equiangular",
         sht_grid_type="legendre-gauss",
         filter_type="linear",
-        operator_type="dhconv",
+        operator_type="complex-degree",
         inp_shape=(721, 1440),
         out_shape=(721, 1440),
         scale_factor=8,

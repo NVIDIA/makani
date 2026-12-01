@@ -107,7 +107,7 @@ sfno_dhealy: &SFNO_BASELINE_DHEALY
     filter_type: "linear"
     use_mlp: !!bool True
     # to set the convolution to Driscoll-Healy style convolution
-    operator_type: "dhconv"
+    operator_type: "complex-degree"
 
     mlp_mode: "serial"
     num_layers: 8

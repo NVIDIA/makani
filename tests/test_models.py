@@ -23,6 +23,7 @@ from parameterized import parameterized, parameterized_class
 import numpy as np
 import torch
 import torch.nn as nn
+import torch_harmonics as th
 
 from makani.distributed.helpers import MODEL_GROUPS, get_sharing
 from makani.models import model_registry
@@ -355,6 +356,28 @@ class TestModelOptions(unittest.TestCase):
         self.params.filter_type = "non-linear"
         self.params.operator_type = operator_type
         self._forward_backward()
+
+    @parameterized.expand(
+        [
+            (nettype, operator_type)
+            for nettype in ("SFNO", "SNO", "FCN3", "FCN3.1")
+            for operator_type in ("driscoll-healy", "diagonal")
+        ]
+    )
+    def test_spherical_operator_type(self, nettype, operator_type):
+        # the operator type of torch-harmonics reaches every spherical convolution of the model
+        self.params.nettype = nettype
+        self.params.operator_type = operator_type
+        net = self._forward_backward().model
+
+        convs = [m for m in net.modules() if isinstance(m, th.SpectralConvS2)]
+        self.assertTrue(convs)
+        for conv in convs:
+            with self.subTest(conv=repr(conv)[:40]):
+                self.assertEqual(conv.operator_type, operator_type)
+                self.assertEqual(conv.weight.is_complex(), operator_type != "driscoll-healy")
+                self.assertEqual(conv.weight.dim(), 5 if operator_type == "diagonal" else 4)
+                self.assertIsNotNone(conv.weight.grad)
 
     def test_fno_big_skip_preserves_amplitude_across_grids(self):
         self.params.nettype = "FNO"

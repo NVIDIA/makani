@@ -393,6 +393,12 @@ class NeuralOperatorBlock(nn.Module):
         Gradient checkpointing aggressiveness, by default ``0``.
     bias : bool, optional
         Whether the convolution carries a bias, by default ``False``.
+    operator_type : str, optional
+        Weight layout of a global block's spectral convolution, by default
+        ``"complex-degree"``; ``"driscoll-healy"`` learns real weights per degree,
+        the rotation-equivariant convolution, and ``"diagonal"`` complex weights per
+        mode. See :func:`~makani.models.common.spectral_convolution.spectral_conv_s2`.
+        Ignored by local blocks.
     """
 
     def __init__(
@@ -416,6 +422,7 @@ class NeuralOperatorBlock(nn.Module):
         basis_norm_mode="mean",
         checkpointing_level=0,
         bias=False,
+        operator_type="complex-degree",
     ):
         super().__init__()
 
@@ -465,6 +472,7 @@ class NeuralOperatorBlock(nn.Module):
                 num_groups=num_groups,
                 bias=bias,
                 gain=gain_factor,
+                operator_type=operator_type,
             )
         else:
             raise ValueError(f"Unknown convolution type {conv_type}")
@@ -600,6 +608,7 @@ class SphericalNeuralOperatorNet(nn.Module):
         freeze_processor=False,
         n_history=0,
         aux_channel_names=[],
+        operator_type="complex-degree",
         **kwargs,
     ):
         super().__init__()
@@ -700,6 +709,7 @@ class SphericalNeuralOperatorNet(nn.Module):
                 basis_norm_mode=filter_basis_norm_mode,
                 bias=bias,
                 checkpointing_level=checkpointing_level,
+                operator_type=operator_type,
             )
 
             self.blocks.append(block)

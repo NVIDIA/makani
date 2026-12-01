@@ -396,6 +396,12 @@ class NeuralOperatorBlock(nn.Module):
         Whether the convolution carries a bias, by default ``False``.
     fused : bool, optional
         Use the fused DISCO convolution in local blocks, by default ``False``.
+    operator_type : str, optional
+        Weight layout of a global block's spectral convolution, by default
+        ``"complex-degree"``; ``"driscoll-healy"`` learns real weights per degree,
+        the rotation-equivariant convolution, and ``"diagonal"`` complex weights per
+        mode. See :func:`~makani.models.common.spectral_convolution.spectral_conv_s2`.
+        Ignored by local blocks.
     """
 
     def __init__(
@@ -421,6 +427,7 @@ class NeuralOperatorBlock(nn.Module):
         checkpointing_level=0,
         bias=False,
         fused=False,
+        operator_type="complex-degree",
     ):
         super().__init__()
 
@@ -474,6 +481,7 @@ class NeuralOperatorBlock(nn.Module):
                 num_groups=num_groups,
                 bias=False,
                 gain=gain_factor,
+                operator_type=operator_type,
             )
         else:
             raise ValueError(f"Unknown convolution type {conv_type}")
@@ -618,6 +626,7 @@ class AtmoSphericNeuralOperatorNet31(nn.Module):
         normalization_means=None,
         normalization_stds=None,
         fused=True,
+        operator_type="complex-degree",
         **kwargs,
     ):
         super().__init__()
@@ -768,6 +777,7 @@ class AtmoSphericNeuralOperatorNet31(nn.Module):
                 checkpointing_level=checkpointing_level,
                 bias=bias,
                 fused=fused,
+                operator_type=operator_type,
             )
 
             self.blocks.append(block)
