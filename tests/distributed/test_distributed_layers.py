@@ -117,6 +117,12 @@ class TestDistributedLayers(unittest.TestCase):
             [36, 72, 4, 9, 4, 8, 1e-4, "equiangular", "legendre-gauss", 4, 4],
             [4, 9, 4, 9, 4, 8, 1e-4, "legendre-gauss", "legendre-gauss", 4, 4],
             [4, 9, 36, 72, 4, 8, 1e-4, "legendre-gauss", "equiangular", 4, 4],
+            # the other operator types of torch-harmonics: real weights per degree, and complex
+            # weights per mode, split over the orders on w as well
+            [48, 96, 32, 64, 32, 8, 1e-4, "equiangular", "equiangular", None, None, "driscoll-healy"],
+            [36, 72, 4, 9, 4, 8, 1e-4, "equiangular", "legendre-gauss", 4, 4, "driscoll-healy"],
+            [48, 96, 32, 64, 32, 8, 1e-4, "equiangular", "equiangular", None, None, "diagonal"],
+            [36, 72, 4, 9, 4, 8, 1e-4, "equiangular", "legendre-gauss", 4, 4, "diagonal"],
         ],
         skip_on_empty=True,
     )
@@ -133,6 +139,7 @@ class TestDistributedLayers(unittest.TestCase):
         grid_out="equiangular",
         lmax=None,
         mmax=None,
+        operator_type="complex-degree",
         verbose=False,
     ):
         B, C, Hi, Wi, Ho, Wo = batch_size, num_chan, nlat_in, nlon_in, nlat_out, nlon_out
@@ -165,6 +172,7 @@ class TestDistributedLayers(unittest.TestCase):
             num_groups=1,
             bias=True,
             gain=1.0,
+            operator_type=operator_type,
         ).to(self.device)
 
         spect_conv_dist = spectral_conv_s2(
@@ -175,6 +183,7 @@ class TestDistributedLayers(unittest.TestCase):
             num_groups=1,
             bias=True,
             gain=1.0,
+            operator_type=operator_type,
         ).to(self.device)
 
         # make sure weights are the same. The spectral bias starts at zero; a random one checks that
@@ -183,7 +192,9 @@ class TestDistributedLayers(unittest.TestCase):
         set_seed(334)
         with torch.no_grad():
             spect_conv_local.spectral_bias.copy_(torch.randn_like(spect_conv_local.spectral_bias))
-            weight = self._split_helper(spect_conv_local.weight, hdim=-1, wdim=None)
+            # one weight per degree is split over the degrees on h, one per mode over the orders on w too
+            weight_dims = dict(hdim=-2, wdim=-1) if operator_type == "diagonal" else dict(hdim=-1, wdim=None)
+            weight = self._split_helper(spect_conv_local.weight, **weight_dims)
             spect_conv_dist.weight.copy_(weight)
             bias = self._split_helper(spect_conv_local.spectral_bias, hdim=-2, wdim=-1)
             spect_conv_dist.spectral_bias.copy_(bias)
@@ -225,8 +236,12 @@ class TestDistributedLayers(unittest.TestCase):
         out_local.backward(ograd_local)
         igrad_local = inp_local.grad.clone()
         # the weight is split over the degrees on the h ranks, and the w ranks each hold the contribution of their
-        # orders to them; the spectral bias is split over the degrees on h and the orders on w
-        wgrad_local = self._sum_gradient(spect_conv_dist.weight.grad, "w")
+        # orders to them, unless it has a weight per order; the spectral bias is split over the degrees on h and
+        # the orders on w
+        if operator_type == "diagonal":
+            wgrad_local = spect_conv_dist.weight.grad.clone()
+        else:
+            wgrad_local = self._sum_gradient(spect_conv_dist.weight.grad, "w")
         bgrad_local = spect_conv_dist.spectral_bias.grad.clone()
 
         #############################################################
@@ -256,7 +271,7 @@ class TestDistributedLayers(unittest.TestCase):
         # evaluate Weight grads
         #############################################################
         with self.subTest(desc="weight gradients"):
-            wgrad_gather_full = self._gather_helper(wgrad_local, hdim=-1, wdim=None)
+            wgrad_gather_full = self._gather_helper(wgrad_local, **weight_dims)
             self.assertTrue(
                 reduce_success(
                     compare_tensors("weight gradients", wgrad_gather_full, wgrad_full, tol, tol, verbose=verbose),
