@@ -577,10 +577,6 @@ class GeometricKineticEnergyRatio(GeometricBaseMetric):
 
         # vector SHT, and the degrees and orders of the local block of coefficients
         if self.spatial_distributed and (comm.get_size("spatial") > 1):
-            if not thd.is_initialized():
-                polar_group = None if (comm.get_size("h") == 1) else comm.get_group("h")
-                azimuth_group = None if (comm.get_size("w") == 1) else comm.get_group("w")
-                thd.init(polar_group, azimuth_group)
             self.vsht = thd.DistributedRealVectorSHT(grid, lmax=lmax, mmax=lmax)
             l_offset = sum(self.vsht.l_shapes[: comm.get_rank("h")])
             l_local = self.vsht.l_shapes[comm.get_rank("h")]

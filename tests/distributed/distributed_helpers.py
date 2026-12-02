@@ -22,7 +22,6 @@ import torch.distributed as dist
 
 from makani.distributed import comm
 
-import torch_harmonics.distributed as thd
 from torch_harmonics.distributed import split_tensor_along_dim
 from torch_harmonics.distributed.primitives import _gather
 
@@ -149,9 +148,6 @@ def _init_grid(cls):
     cls.h_group = comm.get_group("h")
     cls.matmul_group = comm.get_group("matmul")
     cls.e_group = comm.get_group("ensemble")
-
-    # initializing sht process groups just to be sure
-    thd.init(cls.h_group, cls.w_group)
 
     # the batch dim is not read from the env but auto-filled by comm.init as the
     # data-parallel remainder, so it is queried from the comm rather than from GRID_*
@@ -296,13 +292,13 @@ def sync_and_barrier():
 
 
 def teardown_comms():
-    """Barrier, finalize torch_harmonics' distributed state, then destroy the process group.
+    """Barrier, then tear down the comms, torch_harmonics' distributed state included.
 
-    Mirrors ``torch_harmonics``'s own distributed-test teardown exactly
+    Mirrors ``torch_harmonics``'s own distributed-test teardown
     (``tests/testutils.py::teardown_distributed_context``): a barrier, then
-    ``thd.finalize()``, then ``dist.destroy_process_group()`` (here via
+    ``thd.finalize()`` and ``dist.destroy_process_group()``, both done by
     ``comm.cleanup()``, which also resets ``makani.distributed.comm``'s
-    ``DistributedManager`` singleton).
+    ``DistributedManager`` singleton.
 
     Without the barrier, cleanup falls to physicsnemo's
     ``DistributedManager.cleanup`` ``atexit`` handler, which runs
@@ -312,24 +308,11 @@ def teardown_comms():
     (benign, but noisy) ``[W] TCPStore ... recvBytes ... Connection was
     likely closed`` warning at shutdown.
 
-    Without ``thd.finalize()``: ``_init_grid`` registers this class's
-    ``h_group``/``w_group`` with ``torch_harmonics.distributed`` via
-    ``thd.init(...)``, and per physicsnemo's own comment on
-    ``DistributedManager.cleanup``, "destroying group.WORLD is enough for
-    all process groups to get destroyed" -- so a bare ``dist.destroy_process_group()``
-    leaves ``thd``'s cached process-group handles pointing at already-destroyed
-    C++ objects, with ``torch_harmonics.distributed.is_initialized()`` still
-    reporting ``True``. ``thd.finalize()`` explicitly destroys those two
-    handles and resets that flag first, so nothing is left dangling before
-    the world group goes down.
-
     This is what makes it safe for a *later* test class/module in the same
-    process to call ``_init_grid`` again with a different grid shape --
-    calling ``comm.init()``/``thd.init()`` on top of state left over from an
-    unclean teardown would otherwise be undefined. No-ops when
-    torch.distributed is unavailable.
+    process to call ``_init_grid`` again with a different grid shape:
+    ``comm.init()`` registers fresh groups with ``torch_harmonics.distributed``,
+    which ``comm.cleanup()`` has reset. No-ops when torch.distributed is
+    unavailable.
     """
     sync_and_barrier()
-    if dist.is_initialized():
-        thd.finalize()
     comm.cleanup()

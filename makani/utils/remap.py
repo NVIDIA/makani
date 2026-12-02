@@ -221,20 +221,6 @@ def _group_halo_radius(weights_full, n_target, n_source, size, periodic) -> int:
     return radius
 
 
-def _ensure_thd_initialized():
-    """Register makani's "h"/"w" groups with torch_harmonics.distributed, once.
-
-    ``polar_halo_exchange`` (reused here for the raster source's latitude
-    halo) is keyed off torch_harmonics' own polar/azimuth group state rather
-    than makani's ``comm`` groups directly; this is the same lazy-init
-    pattern :class:`makani.models.noise.BaseNoiseS2` already uses.
-    """
-    if not thd.is_initialized():
-        polar_group = comm.get_group("h") if comm.get_size("h") > 1 else None
-        azimuth_group = comm.get_group("w") if comm.get_size("w") > 1 else None
-        thd.init(polar_group, azimuth_group)
-
-
 def _redistribute_mesh_cells(
     remap,
     cell_lat,
@@ -766,7 +752,6 @@ class ConservativeRemap(nn.Module):
             s_lat, s_lon = data.shape[-2], data.shape[-1]
             padded = data.reshape(-1, 1, s_lat, s_lon)
             if self.halo_lat > 0:
-                _ensure_thd_initialized()
                 padded = thd.polar_halo_exchange(padded, self.halo_lat_plan)
             if self.halo_lon > 0:
                 padded = azimuthal_halo_exchange(padded, self.halo_lon, comm.get_group("w"))

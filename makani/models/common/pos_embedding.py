@@ -234,10 +234,6 @@ class SpectralPositionEmbedding(PositionEmbedding):
         lmax_transform = max(lmax, comm.get_size("h"), comm.get_size("w"))
         mmax_transform = max(mmax, comm.get_size("w"))
         if comm.get_size("spatial") > 1:
-            if not thd.is_initialized():
-                polar_group = None if (comm.get_size("h") == 1) else comm.get_group("h")
-                azimuth_group = None if (comm.get_size("w") == 1) else comm.get_group("w")
-                thd.init(polar_group, azimuth_group)
             self.isht = thd.DistributedInverseRealSHT(grid, lmax=lmax_transform, mmax=mmax_transform)
             l_shapes, m_shapes = self.isht.l_shapes, self.isht.m_shapes
         else:

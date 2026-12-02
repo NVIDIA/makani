@@ -1053,13 +1053,6 @@ class KernelScoreLoss(GeometricBaseLoss):
         else:
             self.ensemble_weights = ensemble_weights
 
-        # init distributed torch-harmonics if needed
-        if self.spatial_distributed and (comm.get_size("spatial") > 1):
-            if not thd.is_initialized():
-                polar_group = None if (comm.get_size("h") == 1) else comm.get_group("h")
-                azimuth_group = None if (comm.get_size("w") == 1) else comm.get_group("w")
-                thd.init(polar_group, azimuth_group)
-
         # set up DISCO convolution (one per kernel)
         conv_handle = (
             thd.DistributedDiscreteContinuousConvS2 if self.spatial_distributed else th.DiscreteContinuousConvS2

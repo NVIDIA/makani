@@ -268,12 +268,6 @@ class DiscreteContinuousDecoder(nn.Module):
 
             self.act = activation_function()
 
-        # init distributed torch-harmonics if needed
-        if comm.get_size("spatial") > 1:
-            polar_group = None if (comm.get_size("h") == 1) else comm.get_group("h")
-            azimuth_group = None if (comm.get_size("w") == 1) else comm.get_group("w")
-            thd.init(polar_group, azimuth_group)
-
         # spatial parallelism in the SHT
         if upsample_sht:
             # set up sht for upsampling
@@ -892,9 +886,6 @@ class AtmoSphericNeuralOperatorNet(nn.Module):
 
         # spatial parallelism in the SHT
         if comm.get_size("spatial") > 1:
-            polar_group = None if (comm.get_size("h") == 1) else comm.get_group("h")
-            azimuth_group = None if (comm.get_size("w") == 1) else comm.get_group("w")
-            thd.init(polar_group, azimuth_group)
             sht_handle = thd.DistributedRealSHT
             isht_handle = thd.DistributedInverseRealSHT
 

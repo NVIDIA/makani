@@ -25,7 +25,6 @@ import numpy as np
 
 import torch
 
-import torch_harmonics.distributed as thd
 
 from makani.distributed import comm
 from torch_harmonics.distributed import compute_split_shapes
@@ -123,9 +122,6 @@ class TestDistributedMetricHandler(unittest.TestCase):
         self.h_group = comm.get_group("h")
         self.e_group = comm.get_group("ensemble")
         self.b_group = comm.get_group("batch")
-
-        # initializing sht process groups just to be sure
-        thd.init(self.h_group, self.w_group)
 
         if self.world_rank == 0:
             print(
