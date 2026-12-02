@@ -18,6 +18,7 @@ import math
 
 import torch
 import torch.distributed as dist
+import torch_harmonics.distributed as thd
 
 # we are using the distributed manager from physicsnemo
 from physicsnemo.distributed.manager import DistributedManager
@@ -190,14 +191,11 @@ def cleanup():
     other named group, so ``_DM.group_names`` already includes them -- nothing
     here has to enumerate them separately).
 
-    Other code holds direct references to some of these -- e.g.
-    ``torch_harmonics.distributed``'s own cached polar/azimuth group handles
-    (the exact ``h``/``w`` group objects, if a caller passed them to
-    ``torch_harmonics.distributed.init``) -- and may have *already* destroyed
-    a given group through its own explicit API (``torch_harmonics.distributed.finalize()``,
-    for the polar/azimuth pair) by the time this runs. This module has no
-    general way to know which names that covers, so each destroy call is
-    wrapped: a group that is already gone raises ``ValueError`` from
+    ``init`` registers the ``h``, ``w`` and ``spatial`` groups with
+    ``torch_harmonics.distributed``, so it is finalized first: that resets its
+    state and destroys those three groups itself. This module has no general
+    way to know which groups other code has destroyed already, so each destroy
+    call is wrapped: a group that is already gone raises ``ValueError`` from
     ``dist.destroy_process_group``, treated here as success (someone else
     already did this one) rather than a real failure -- silently relying on
     Python reference counting to eventually destroy the rest is not
@@ -214,6 +212,10 @@ def cleanup():
                 torch.cuda.synchronize()
             device_ids = [torch.cuda.current_device()] if dist.get_backend() == "nccl" else None
             dist.barrier(device_ids=device_ids)
+
+        # destroys the h, w and spatial groups, see init
+        if thd.is_initialized():
+            thd.finalize()
 
         for name in list(_DM.group_names):
             group = _DM.group(name)
@@ -301,6 +303,18 @@ def init(
     # create remaining process groups
     _DM.create_groups_from_config(pconfig, verbose=(verbose and (_DM.rank == 0)))
 
+    # register the spatial decomposition with torch-harmonics, once for every distributed SHT, DISCO convolution
+    # and halo exchange that models, losses and metrics build. thd.init is a collective over the default group, so
+    # it has to run here, on every rank, and after this rank's GPU is set; it reuses makani's spatial group rather
+    # than creating another communicator for the same ranks.
+    if torch.cuda.is_available():
+        torch.cuda.set_device(_DM.device)
+    thd.init(
+        get_group("h") if get_size("h") > 1 else None,
+        get_group("w") if get_size("w") > 1 else None,
+        spatial_process_group=get_group("spatial") if get_size("spatial") > 1 else None,
+    )
+
     # get comm roots:
     global _COMM_ROOTS
     for gname in get_comm_names():
@@ -310,8 +324,6 @@ def init(
                 _COMM_ROOTS[gname] = min(grp)
 
     if verbose:
-        import torch
-
         for rank in range(_DM.world_size):
             if rank == _DM.rank:
                 print(f"{rank}: groups:")

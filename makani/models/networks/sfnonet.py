@@ -826,12 +826,6 @@ class SphericalFourierNeuralOperatorNet(nn.Module):
             modes_lat = int(self.h * hard_thresholding_fraction)
             modes_lon = int((self.w // 2 + 1) * hard_thresholding_fraction)
 
-        # check for distributed
-        if (comm.get_size("spatial") > 1) and (not thd.is_initialized()):
-            polar_group = None if (comm.get_size("h") == 1) else comm.get_group("h")
-            azimuth_group = None if (comm.get_size("w") == 1) else comm.get_group("w")
-            thd.init(polar_group, azimuth_group)
-
         # prepare the spectral transforms
         if spectral_transform == "sht":
             if max_modes is None:

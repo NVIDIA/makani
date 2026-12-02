@@ -439,10 +439,6 @@ class SpectralBaseLoss(nn.Module, metaclass=ABCMeta):
 
         # SHT for the computation of SH coefficients
         if self.spatial_distributed and (comm.get_size("spatial") > 1):
-            if not thd.is_initialized():
-                polar_group = None if (comm.get_size("h") == 1) else comm.get_group("h")
-                azimuth_group = None if (comm.get_size("w") == 1) else comm.get_group("w")
-                thd.init(polar_group, azimuth_group)
             self.sht = thd.DistributedRealSHT(grid, lmax=lmax, mmax=lmax)
         else:
             self.sht = th.RealSHT(grid, lmax=lmax, mmax=lmax).float()
@@ -556,10 +552,6 @@ class VortDivBaseLoss(nn.Module, metaclass=ABCMeta):
         self.register_buffer("wind_chans", torch.LongTensor(wind_chans))
 
         if self.spatial_distributed and (comm.get_size("spatial") > 1):
-            if not thd.is_initialized():
-                polar_group = None if (comm.get_size("h") == 1) else comm.get_group("h")
-                azimuth_group = None if (comm.get_size("w") == 1) else comm.get_group("w")
-                thd.init(polar_group, azimuth_group)
             self.vsht = thd.DistributedRealVectorSHT(grid, lmax=lmax, mmax=lmax)
             self.isht = thd.DistributedInverseRealVectorSHT(self.vsht.grid, lmax=lmax, mmax=lmax)
         else:
@@ -634,10 +626,6 @@ class GradientBaseLoss(nn.Module, metaclass=ABCMeta):
         self.spatial_distributed = comm.is_distributed("spatial") and spatial_distributed
 
         if self.spatial_distributed and (comm.get_size("spatial") > 1):
-            if not thd.is_initialized():
-                polar_group = None if (comm.get_size("h") == 1) else comm.get_group("h")
-                azimuth_group = None if (comm.get_size("w") == 1) else comm.get_group("w")
-                thd.init(polar_group, azimuth_group)
             self.sht = thd.DistributedRealSHT(grid, lmax=lmax, mmax=lmax)
             self.ivsht = thd.DistributedInverseRealVectorSHT(self.sht.grid, lmax=lmax, mmax=lmax)
         else:

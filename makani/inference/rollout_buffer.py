@@ -1310,10 +1310,6 @@ class SpectrumAverageBuffer(DegreeSpectrumBuffer):
         # instantiate SHT
         self.spatial_distributed = spatial_distributed
         if self.spatial_distributed and (comm.get_size("spatial") > 1):
-            if not thd.is_initialized():
-                polar_group = None if (comm.get_size("h") == 1) else comm.get_group("h")
-                azimuth_group = None if (comm.get_size("w") == 1) else comm.get_group("w")
-                thd.init(polar_group, azimuth_group)
             self.sht = thd.DistributedRealSHT(grid)
             self.lmax = self.sht.lmax
             self.lmax_local = self.sht.l_shapes[comm.get_rank("h")]
@@ -1483,10 +1479,6 @@ class KineticEnergySpectrumBuffer(DegreeSpectrumBuffer):
         self.lmax = resolved_degree(grid)
         self.spatial_distributed = spatial_distributed
         if self.spatial_distributed and (comm.get_size("spatial") > 1):
-            if not thd.is_initialized():
-                polar_group = None if (comm.get_size("h") == 1) else comm.get_group("h")
-                azimuth_group = None if (comm.get_size("w") == 1) else comm.get_group("w")
-                thd.init(polar_group, azimuth_group)
             self.vsht = thd.DistributedRealVectorSHT(grid, lmax=self.lmax, mmax=self.lmax)
             self.lmax_local = self.vsht.l_shapes[comm.get_rank("h")]
             self.lmax_offset = sum(self.vsht.l_shapes[: comm.get_rank("h")])

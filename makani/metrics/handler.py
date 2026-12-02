@@ -195,7 +195,9 @@ class MetricRollout:
     def reduce(self, non_blocking=False):
         # sum here
         with torch.no_grad():
-            if dist.is_initialized():
+            # a registered batch group implies an initialized torch.distributed; under comm.serial() there is none,
+            # and the collective would otherwise span the world group
+            if comm.is_distributed("batch"):
                 # gather results
                 # values
                 vallist = [torch.empty_like(self.rollout_curve) for _ in range(comm.get_size("batch"))]
@@ -738,7 +740,7 @@ class MetricsHandler:
             # reductions
             with torch.cuda.stream(self.stream):
 
-                if dist.is_initialized():
+                if comm.is_distributed("batch"):
                     req = dist.all_reduce(
                         self.valid_buffer, op=dist.ReduceOp.SUM, group=comm.get_group("batch"), async_op=True
                     )

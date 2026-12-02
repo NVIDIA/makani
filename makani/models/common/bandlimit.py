@@ -50,12 +50,7 @@ class BandLimitMask(torch.nn.Module):
             # SHT for the computation of SH coefficients
             if comm.get_size("spatial") > 1:
                 from torch_harmonics.distributed import DistributedRealSHT, DistributedInverseRealSHT
-                import torch_harmonics.distributed as thd
 
-                if not thd.is_initialized():
-                    polar_group = None if (comm.get_size("h") == 1) else comm.get_group("h")
-                    azimuth_group = None if (comm.get_size("w") == 1) else comm.get_group("w")
-                    thd.init(polar_group, azimuth_group)
                 self.forward_transform = DistributedRealSHT(grid, lmax=self.lmax, mmax=self.lmax).float()
                 self.inverse_transform = DistributedInverseRealSHT(grid, lmax=self.lmax, mmax=self.lmax).float()
             else:

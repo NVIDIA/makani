@@ -114,10 +114,6 @@ class BaseNoiseS2(nn.Module):
 
         # Inverse SHT
         if comm.get_size("spatial") > 1:
-            if not thd.is_initialized():
-                polar_group = None if (comm.get_size("h") == 1) else comm.get_group("h")
-                azimuth_group = None if (comm.get_size("w") == 1) else comm.get_group("w")
-                thd.init(polar_group, azimuth_group)
             self.isht = thd.DistributedInverseRealSHT(grid, lmax=lmax, mmax=lmax)
             self.lmax_local = self.isht.l_shapes[comm.get_rank("h")]
             self.mmax_local = self.isht.m_shapes[comm.get_rank("w")]
