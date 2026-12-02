@@ -34,6 +34,7 @@ from makani.metrics import MetricsHandler
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 
 from .distributed_helpers import (
+    _init_grid,
     _split_helper,
     get_default_parameters,
     set_image_shape,
@@ -42,45 +43,21 @@ from .distributed_helpers import (
     sync_and_barrier,
     teardown_comms,
 )
-from ..testutils import disable_tf32, set_seed, compare_arrays
+from ..testutils import disable_tf32, compare_arrays
 
-# because of physicsnemo/NCCL tear down issues, we can only run one test at a time
 _metric_handler_params = [
     ("equiangular", 4, 16, 3, "mean"),
     # ("equiangular", 4, 16, 3, "sum"),
 ]
 
 
-def _launcher_ranks():
-    """World and local rank from the launcher's environment, looked up in the order physicsnemo initializes from it."""
-    for rank_key, local_key in (
-        ("RANK", "LOCAL_RANK"),
-        ("SLURM_PROCID", "SLURM_LOCALID"),
-        ("OMPI_COMM_WORLD_RANK", "OMPI_COMM_WORLD_LOCAL_RANK"),
-    ):
-        if rank_key in os.environ:
-            rank = int(os.environ[rank_key])
-            return rank, int(os.environ.get(local_key, rank))
-    return 0, 0
-
-
 class TestDistributedMetricHandler(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls, path="/tmp"):
-        # the serial reference runs before the comms are set up, so the ranks come from the launcher
-        rank, local_rank = _launcher_ranks()
-
-        if torch.cuda.is_available():
-            if rank == 0:
-                print("Running test on GPU")
-            cls.device = torch.device(f"cuda:{local_rank % torch.cuda.device_count()}")
-            torch.cuda.set_device(cls.device)
-        else:
-            if rank == 0:
-                print("Running test on CPU")
-            cls.device = torch.device("cpu")
-        set_seed(333)
+        # the comms are set up once for the class; the serial reference is built under comm.serial()
+        _init_grid(cls)
+        cls.b_group = comm.get_group("batch")
 
         # create temporary directory
         cls.tmpdir = tempfile.TemporaryDirectory(dir=path)
@@ -93,43 +70,6 @@ class TestDistributedMetricHandler(unittest.TestCase):
     def tearDownClass(cls):
         teardown_comms()
         cls.tmpdir.cleanup()
-
-    def _init_comms(self):
-
-        # set up distributed
-        self.grid_size_h = int(os.getenv("GRID_H", 1))
-        self.grid_size_w = int(os.getenv("GRID_W", 1))
-        self.grid_size_m = int(os.getenv("GRID_M", 1))
-        self.grid_size_e = int(os.getenv("GRID_E", 1))
-        self.grid_size_b = int(os.getenv("GRID_B", 1))
-        self.world_size = self.grid_size_h * self.grid_size_w * self.grid_size_m * self.grid_size_e * self.grid_size_b
-
-        # init groups
-        comm.init(
-            # the matmul ranks hold the same fields, and compute the same metrics
-            model_parallel_sizes=[self.grid_size_h, self.grid_size_w, self.grid_size_m],
-            model_parallel_names=["h", "w", "matmul"],
-            data_parallel_sizes=[self.grid_size_e, self.grid_size_b],
-            data_parallel_names=["ensemble", "batch"],
-        )
-        self.world_rank = comm.get_world_rank()
-
-        # store comm group parameters
-        self.wrank = comm.get_rank("w")
-        self.hrank = comm.get_rank("h")
-        self.erank = comm.get_rank("ensemble")
-        self.w_group = comm.get_group("w")
-        self.h_group = comm.get_group("h")
-        self.e_group = comm.get_group("ensemble")
-        self.b_group = comm.get_group("batch")
-
-        if self.world_rank == 0:
-            print(
-                f"Running distributed tests on grid H x W x M x E x B = {self.grid_size_h} x {self.grid_size_w} x "
-                f"{self.grid_size_m} x {self.grid_size_e} x {self.grid_size_b}"
-            )
-
-        return
 
     def _split_helper(self, tensor):
         with torch.no_grad():
@@ -168,6 +108,8 @@ class TestDistributedMetricHandler(unittest.TestCase):
     def test_metric_handler_aggregation(
         self, grid_type, batch_size, ensemble_size, num_rollout_steps, bred, verbose=False
     ):
+        skip_unless_ensemble_splits_evenly(self, ensemble_size)
+
         # create dummy climatology
         num_steps = 4
         num_channels = len(self.params.channel_names)
@@ -183,77 +125,73 @@ class TestDistributedMetricHandler(unittest.TestCase):
         self.params.batch_size = batch_size
         self.params.ensemble_size = ensemble_size
 
-        metric_handler_local = MetricsHandler(
-            self.params,
-            clim,
-            num_rollout_steps,
-            self.device,
-            l1_var_names=self.params.channel_names,
-            rmse_var_names=self.params.channel_names,
-            acc_var_names=self.params.channel_names,
-            crps_var_names=self.params.channel_names,
-            spread_var_names=self.params.channel_names,
-            ssr_var_names=self.params.channel_names,
-            rh_var_names=self.params.channel_names,
-            ke_ratio_var_names=["u500"],
-            ke_ratio_bands=[0, 8, 24],
-        )
-        metric_handler_local.initialize_buffers()
-        metric_handler_local.zero_buffers()
-
-        inplist = [
-            torch.randn(
-                (
-                    num_rollout_steps,
-                    batch_size,
-                    ensemble_size,
-                    num_channels,
-                    self.params.img_local_shape_x,
-                    self.params.img_local_shape_y,
-                ),
-                dtype=torch.float32,
-                device=self.device,
+        # serial reference: the handler queries the comms when it is built, updated and finalized
+        with comm.serial():
+            metric_handler_local = MetricsHandler(
+                self.params,
+                clim,
+                num_rollout_steps,
+                self.device,
+                l1_var_names=self.params.channel_names,
+                rmse_var_names=self.params.channel_names,
+                acc_var_names=self.params.channel_names,
+                crps_var_names=self.params.channel_names,
+                spread_var_names=self.params.channel_names,
+                ssr_var_names=self.params.channel_names,
+                rh_var_names=self.params.channel_names,
+                ke_ratio_var_names=["u500"],
+                ke_ratio_bands=[0, 8, 24],
             )
-            for _ in range(num_steps)
-        ]
-        tarlist = [
-            torch.randn(
-                (
-                    num_rollout_steps,
-                    batch_size,
-                    num_channels,
-                    self.params.img_local_shape_x,
-                    self.params.img_local_shape_y,
-                ),
-                dtype=torch.float32,
-                device=self.device,
-            )
-            for _ in range(num_steps)
-        ]
+            metric_handler_local.initialize_buffers()
+            metric_handler_local.zero_buffers()
 
-        # quarter steps, so that observations tie with members, which the rank histogram splits over the tied ranks
-        inplist = [torch.round(tensor * 4.0) / 4.0 for tensor in inplist]
-        tarlist = [torch.round(tensor * 4.0) / 4.0 for tensor in tarlist]
+            inplist = [
+                torch.randn(
+                    (
+                        num_rollout_steps,
+                        batch_size,
+                        ensemble_size,
+                        num_channels,
+                        self.params.img_local_shape_x,
+                        self.params.img_local_shape_y,
+                    ),
+                    dtype=torch.float32,
+                    device=self.device,
+                )
+                for _ in range(num_steps)
+            ]
+            tarlist = [
+                torch.randn(
+                    (
+                        num_rollout_steps,
+                        batch_size,
+                        num_channels,
+                        self.params.img_local_shape_x,
+                        self.params.img_local_shape_y,
+                    ),
+                    dtype=torch.float32,
+                    device=self.device,
+                )
+                for _ in range(num_steps)
+            ]
 
-        for inp, tar in zip(inplist, tarlist):
-            for idt in range(num_rollout_steps):
-                inpp = inp[idt, ...]
-                tarp = tar[idt, ...]
+            # quarter steps, so that observations tie with members, which the rank histogram splits over the tied ranks
+            inplist = [torch.round(tensor * 4.0) / 4.0 for tensor in inplist]
+            tarlist = [torch.round(tensor * 4.0) / 4.0 for tensor in tarlist]
 
-                # dummy loss
-                loss = torch.tensor(1.0, dtype=torch.float32, device=self.device)
+            for inp, tar in zip(inplist, tarlist):
+                for idt in range(num_rollout_steps):
+                    inpp = inp[idt, ...]
+                    tarp = tar[idt, ...]
 
-                # update metric handler
-                metric_handler_local.update(inpp, tarp, loss, idt)
+                    # dummy loss
+                    loss = torch.tensor(1.0, dtype=torch.float32, device=self.device)
 
-        # finalize
-        logs_local = metric_handler_local.finalize()
+                    # update metric handler
+                    metric_handler_local.update(inpp, tarp, loss, idt)
 
-        # init comms
-        self._init_comms()
-
-        # the ensemble group only exists from here on, the serial reference above does not need it
-        skip_unless_ensemble_splits_evenly(self, ensemble_size)
+            # finalize
+            logs_local = metric_handler_local.finalize()
 
         # distributed
         # set up shapes
