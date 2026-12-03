@@ -476,37 +476,6 @@ def scatter_extra_states(state_dict: OrderedDict) -> OrderedDict:
     return state_dict
 
 
-def _buffer_fingerprint(buffer: torch.Tensor) -> int:
-    """crc32 of the shape, the dtype and the bytes of a tensor."""
-    data = buffer.detach().contiguous().cpu().view(-1).view(torch.uint8)
-    header = f"{tuple(buffer.shape)}|{buffer.dtype}|".encode()
-    return zlib.crc32(data.numpy().tobytes(), zlib.crc32(header))
-
-
-def _check_replicated_buffers(buffers) -> None:
-    """Fail if a buffer taken as replicated differs between the model ranks: the checkpoint keeps the copy of one rank
-    only, so a buffer split over the ranks has to be annotated, see :func:`~makani.distributed.helpers.annotate_buffer`.
-
-    ..note::
-        This is a collective over the model group when it has more than one rank.
-    """
-    if comm.get_size("model") == 1 or not buffers:
-        return
-    # an exact fingerprint of each buffer: its shape, dtype and bytes, so that any difference shows, including a
-    # permutation of the same values
-    local = torch.tensor([_buffer_fingerprint(b) for _, b in buffers], dtype=torch.int64, device=buffers[0][1].device)
-    gathered = [torch.empty_like(local) for _ in range(comm.get_size("model"))]
-    dist.all_gather(gathered, local, group=comm.get_group("model"))
-    differ = [
-        name for i, (name, _) in enumerate(buffers) if any(not torch.equal(g[i], gathered[0][i]) for g in gathered)
-    ]
-    if differ:
-        raise RuntimeError(
-            f"The persistent buffers {differ} differ between the model ranks but are not annotated as split: annotate "
-            f"them with makani.distributed.helpers.annotate_buffer, or make them non-persistent"
-        )
-
-
 def gather_model_state_dict(model: nn.Module, grads: Optional[bool] = False) -> OrderedDict:
     # precondition: every rank in the model group must issue the SAME ordered
     # sequence of gather_uneven calls, otherwise the all_gather inside
@@ -565,17 +534,13 @@ def gather_model_state_dict(model: nn.Module, grads: Optional[bool] = False) -> 
 
             state_dict[name + ".grad"] = grad
 
-    # then the persistent buffers, gathered like the weights where they are annotated as split, else replicated
-    unannotated = []
-    for name, buffer, dims, annotated in named_persistent_buffers(model):
+    # then the persistent buffers, as the parameters: gathered over the groups they are annotated as split over
+    for name, buffer, dims, _ in named_persistent_buffers(model):
         value = buffer.clone()
         for d, group in enumerate(dims):
             if group is not None:
                 value = gather_uneven(value, d, group)
         state_dict[name] = value.cpu()
-        if not annotated:
-            unannotated.append((name, buffer))
-    _check_replicated_buffers(unannotated)
 
     # the extra states of the modules, which are no parameters
     gather_extra_states(model, state_dict)

@@ -162,9 +162,10 @@ def annotate_buffer(module: torch.nn.Module, name: str, sharded_dims_mp) -> None
     """Declare how the persistent buffer ``name`` of ``module`` is split over model-parallel groups, as
     ``sharded_dims_mp`` declares it for a parameter: the group each dimension is split over, or ``None``.
 
-    Flexible checkpoints gather persistent buffers to their full shape and split them again on restore, in any
-    decomposition of the model, see :func:`named_persistent_buffers`. A buffer without annotation is taken as
-    replicated over the model ranks.
+    Checkpoints save and restore persistent buffers as parameters: flexible checkpoints gather them over the groups
+    they are split over and split them again on restore, in any decomposition of the model, legacy checkpoints store
+    the split with each rank's shard, see :func:`named_persistent_buffers`. As for a parameter, a buffer without
+    annotation is taken as replicated over the model ranks, and the copy of one rank is saved.
 
     The annotation is kept on the module rather than on the tensor: moving a module to another device or dtype
     replaces its buffers by new tensors, which would drop an attribute.

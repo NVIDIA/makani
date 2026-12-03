@@ -122,16 +122,6 @@ class _BufferModel(_ShardedTestModel):
         self.register_buffer("cache", torch.ones(num_features), persistent=False)
 
 
-class _DivergentBufferModel(_ShardedTestModel):
-    """A persistent buffer that differs between the model ranks without being annotated as split: the same values in
-    another order on every rank, so that their count, sum and absolute sum agree."""
-
-    def __init__(self, local_weight: torch.Tensor, num_features: int):
-        super().__init__(local_weight, num_features)
-        values = torch.arange(num_features, dtype=torch.float32)
-        self.register_buffer("rank_local", torch.roll(values, comm.get_rank("model") % num_features))
-
-
 class TestDistributedCheckpoint(unittest.TestCase):
     """
     Round-trip tests for the legacy and flexible checkpoint formats under
@@ -390,14 +380,6 @@ class TestDistributedCheckpoint(unittest.TestCase):
                 buffer.zero_()
         Driver._restore_checkpoint_legacy(ckpt_path, model, strict=True, validate_comms=True)
         self._verify_buffers(model, snapshot, "legacy")
-
-    def test_flexible_unannotated_divergent_buffer_raises(self, verbose=False):
-        if comm.get_size("model") == 1:
-            self.skipTest("needs more than one model rank")
-        ckpt_path = os.path.join(self.tmpdir, "flexible_divergent_ckpt_mp{mp_rank}_v0.tar")
-        model = _DivergentBufferModel(self._build_local_slice(), num_features=self.num_features).to(self.device)
-        with self.assertRaisesRegex(RuntimeError, "rank_local"):
-            Driver.save_checkpoint(ckpt_path, model, checkpoint_mode="flexible")
 
     def test_flexible_extra_states_roundtrip(self, verbose=False):
         """The extra states of the modules, which are no parameters, come back to the model rank that saved them."""
