@@ -476,6 +476,13 @@ def scatter_extra_states(state_dict: OrderedDict) -> OrderedDict:
     return state_dict
 
 
+def _buffer_fingerprint(buffer: torch.Tensor) -> int:
+    """crc32 of the shape, the dtype and the bytes of a tensor."""
+    data = buffer.detach().contiguous().cpu().view(-1).view(torch.uint8)
+    header = f"{tuple(buffer.shape)}|{buffer.dtype}|".encode()
+    return zlib.crc32(data.numpy().tobytes(), zlib.crc32(header))
+
+
 def _check_replicated_buffers(buffers) -> None:
     """Fail if a buffer taken as replicated differs between the model ranks: the checkpoint keeps the copy of one rank
     only, so a buffer split over the ranks has to be annotated, see :func:`~makani.distributed.helpers.annotate_buffer`.
@@ -485,12 +492,9 @@ def _check_replicated_buffers(buffers) -> None:
     """
     if comm.get_size("model") == 1 or not buffers:
         return
-    device = buffers[0][1].device
-    local = torch.tensor(
-        [[b.numel(), b.detach().double().sum().item(), b.detach().double().abs().sum().item()] for _, b in buffers],
-        dtype=torch.float64,
-        device=device,
-    )
+    # an exact fingerprint of each buffer: its shape, dtype and bytes, so that any difference shows, including a
+    # permutation of the same values
+    local = torch.tensor([_buffer_fingerprint(b) for _, b in buffers], dtype=torch.int64, device=buffers[0][1].device)
     gathered = [torch.empty_like(local) for _ in range(comm.get_size("model"))]
     dist.all_gather(gathered, local, group=comm.get_group("model"))
     differ = [

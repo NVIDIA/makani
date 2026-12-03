@@ -123,11 +123,13 @@ class _BufferModel(_ShardedTestModel):
 
 
 class _DivergentBufferModel(_ShardedTestModel):
-    """A persistent buffer that differs between the model ranks without being annotated as split."""
+    """A persistent buffer that differs between the model ranks without being annotated as split: the same values in
+    another order on every rank, so that their count, sum and absolute sum agree."""
 
     def __init__(self, local_weight: torch.Tensor, num_features: int):
         super().__init__(local_weight, num_features)
-        self.register_buffer("rank_local", torch.full((num_features,), float(comm.get_rank("model"))))
+        values = torch.arange(num_features, dtype=torch.float32)
+        self.register_buffer("rank_local", torch.roll(values, comm.get_rank("model") % num_features))
 
 
 class TestDistributedCheckpoint(unittest.TestCase):
@@ -354,8 +356,9 @@ class TestDistributedCheckpoint(unittest.TestCase):
         # the file holds the full buffers, independent of the decomposition, and no non-persistent one
         stored = load_checkpoint(ckpt_path.format(mp_rank=0), map_location="cpu")["model_state"]
         with self.subTest(desc="buffers stored in full"):
+            # drawn as _build_local_slice draws it, on the device of the run
             torch.manual_seed(12345)
-            full = torch.randn(1, self.num_features, self.global_h, self.global_w)
+            full = torch.randn(1, self.num_features, self.global_h, self.global_w, device=self.device).cpu()
             self.assertTrue(torch.allclose(stored["table"], 2.0 * full))
             self.assertEqual(stored["table"].sharded_dims_mp, [None, None, "h", "w"])
             self.assertTrue(torch.equal(stored["scale"], torch.arange(self.num_features, dtype=torch.float32)))
