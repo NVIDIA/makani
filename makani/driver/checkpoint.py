@@ -30,7 +30,7 @@ import torch.distributed as dist
 from torch.optim import Optimizer
 
 from makani.distributed import comm
-from makani.distributed.helpers import gather_uneven
+from makani.distributed.helpers import gather_uneven, named_persistent_buffers
 
 from torch_harmonics.distributed import split_tensor_along_dim
 
@@ -476,6 +476,33 @@ def scatter_extra_states(state_dict: OrderedDict) -> OrderedDict:
     return state_dict
 
 
+def _check_replicated_buffers(buffers) -> None:
+    """Fail if a buffer taken as replicated differs between the model ranks: the checkpoint keeps the copy of one rank
+    only, so a buffer split over the ranks has to be annotated, see :func:`~makani.distributed.helpers.annotate_buffer`.
+
+    ..note::
+        This is a collective over the model group when it has more than one rank.
+    """
+    if comm.get_size("model") == 1 or not buffers:
+        return
+    device = buffers[0][1].device
+    local = torch.tensor(
+        [[b.numel(), b.detach().double().sum().item(), b.detach().double().abs().sum().item()] for _, b in buffers],
+        dtype=torch.float64,
+        device=device,
+    )
+    gathered = [torch.empty_like(local) for _ in range(comm.get_size("model"))]
+    dist.all_gather(gathered, local, group=comm.get_group("model"))
+    differ = [
+        name for i, (name, _) in enumerate(buffers) if any(not torch.equal(g[i], gathered[0][i]) for g in gathered)
+    ]
+    if differ:
+        raise RuntimeError(
+            f"The persistent buffers {differ} differ between the model ranks but are not annotated as split: annotate "
+            f"them with makani.distributed.helpers.annotate_buffer, or make them non-persistent"
+        )
+
+
 def gather_model_state_dict(model: nn.Module, grads: Optional[bool] = False) -> OrderedDict:
     # precondition: every rank in the model group must issue the SAME ordered
     # sequence of gather_uneven calls, otherwise the all_gather inside
@@ -486,6 +513,11 @@ def gather_model_state_dict(model: nn.Module, grads: Optional[bool] = False) -> 
             for name, param in model.named_parameters()
             if hasattr(param, "sharded_dims_mp")
             for d, group in enumerate(param.sharded_dims_mp)
+            if group is not None
+        ] + [
+            f"{name}:{d}:{group}"
+            for name, _, dims, _ in named_persistent_buffers(model)
+            for d, group in enumerate(dims)
             if group is not None
         ]
         # deterministic hash (Python's hash() is per-process randomized)
@@ -529,6 +561,18 @@ def gather_model_state_dict(model: nn.Module, grads: Optional[bool] = False) -> 
 
             state_dict[name + ".grad"] = grad
 
+    # then the persistent buffers, gathered like the weights where they are annotated as split, else replicated
+    unannotated = []
+    for name, buffer, dims, annotated in named_persistent_buffers(model):
+        value = buffer.clone()
+        for d, group in enumerate(dims):
+            if group is not None:
+                value = gather_uneven(value, d, group)
+        state_dict[name] = value.cpu()
+        if not annotated:
+            unannotated.append((name, buffer))
+    _check_replicated_buffers(unannotated)
+
     # the extra states of the modules, which are no parameters
     gather_extra_states(model, state_dict)
 
@@ -565,6 +609,19 @@ def scatter_model_state_dict(model: nn.Module, state_dict: OrderedDict, strict: 
         elif strict:
             # TODO: maybe do at least a warning for non-strict mode
             raise ValueError(f"Missing key {name}")
+
+    # then the persistent buffers, split like the parameters
+    for name, _, dims, _ in named_persistent_buffers(model):
+        if name not in state_dict:
+            if strict:
+                raise ValueError(f"Missing key {name}")
+            continue
+        value = state_dict[name]
+        for d, group in enumerate(dims):
+            if (group is None) or (comm.get_size(group) == 1):
+                continue
+            value = split_tensor_along_dim(value, dim=d, num_chunks=comm.get_size(group))[comm.get_rank(group)]
+        state_dict[name] = value
 
     return state_dict
 

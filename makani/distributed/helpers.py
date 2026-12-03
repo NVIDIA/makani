@@ -154,6 +154,47 @@ def get_reduction_plan(param, data: bool = True) -> Tuple[Tuple[str, ...], float
     return tuple(groups), scale
 
 
+# the attribute of a module that records how its persistent buffers are split, see annotate_buffer
+SHARDED_BUFFERS_ATTR = "_buffer_sharded_dims_mp"
+
+
+def annotate_buffer(module: torch.nn.Module, name: str, sharded_dims_mp) -> None:
+    """Declare how the persistent buffer ``name`` of ``module`` is split over model-parallel groups, as
+    ``sharded_dims_mp`` declares it for a parameter: the group each dimension is split over, or ``None``.
+
+    Flexible checkpoints gather persistent buffers to their full shape and split them again on restore, in any
+    decomposition of the model, see :func:`named_persistent_buffers`. A buffer without annotation is taken as
+    replicated over the model ranks.
+
+    The annotation is kept on the module rather than on the tensor: moving a module to another device or dtype
+    replaces its buffers by new tensors, which would drop an attribute.
+    """
+    buffer = module._buffers.get(name, None)
+    if buffer is None or name in module._non_persistent_buffers_set:
+        raise ValueError(f"{name} is not a persistent buffer of {type(module).__name__}")
+    if len(sharded_dims_mp) != buffer.dim():
+        raise ValueError(f"sharded_dims_mp {sharded_dims_mp} does not match the {buffer.dim()} dimensions of {name}")
+    if not hasattr(module, SHARDED_BUFFERS_ATTR):
+        setattr(module, SHARDED_BUFFERS_ATTR, {})
+    getattr(module, SHARDED_BUFFERS_ATTR)[name] = list(sharded_dims_mp)
+
+
+def named_persistent_buffers(model: torch.nn.Module):
+    """The persistent buffers of ``model``, as ``(name, buffer, sharded_dims_mp, annotated)`` with their names in its
+    state dict. ``sharded_dims_mp`` is that of :func:`annotate_buffer`, or of a ``sharded_dims_mp`` attribute of
+    the tensor, or ``None`` for every dimension, replicated, in which case ``annotated`` is ``False``."""
+    for prefix, module in model.named_modules():
+        annotations = getattr(module, SHARDED_BUFFERS_ATTR, {})
+        for name, buffer in module._buffers.items():
+            if buffer is None or name in module._non_persistent_buffers_set:
+                continue
+            dims = annotations.get(name, getattr(buffer, "sharded_dims_mp", None))
+            annotated = dims is not None
+            if dims is None:
+                dims = [None] * buffer.dim()
+            yield (f"{prefix}.{name}" if prefix else name), buffer, list(dims), annotated
+
+
 @torch.compiler.disable
 def gather_uneven(tensor, dim, comm_name):
     # nothing to gather, and inside comm.serial() the group is None, which would gather over the world

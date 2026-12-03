@@ -41,6 +41,7 @@ from makani.utils.params import YParams
 from makani.data.features import get_auxiliary_channels, is_dynamic_aux_channel, is_static_aux_channel
 from makani.data.grid_types import DEFAULT_GRID_TYPE
 from makani.distributed import comm
+from makani.distributed.helpers import named_persistent_buffers
 from makani.utils.profiling import StepTimer
 from makani.data.data_helpers import get_data_normalization
 from makani.driver.helpers import get_parameter_groups, get_no_weight_decay_parameters
@@ -936,6 +937,11 @@ class Driver(metaclass=abc.ABCMeta):
             param = param_map.get(sk)
             if param is not None and hasattr(param, "sharded_dims_mp"):
                 tensor.sharded_dims_mp = param.sharded_dims_mp
+        # and to the persistent buffers annotated as split over the model ranks, which convert_checkpoint consolidates
+        for name, _, dims, annotated in named_persistent_buffers(model):
+            name = name.removeprefix(prefix)
+            if annotated and name in state_dict:
+                state_dict[name].sharded_dims_mp = dims
 
         # add model state dict to store dict
         store_dict = {"model_state": state_dict, "checkpoint_format": checkpoint_format_tag("legacy")}
@@ -1005,9 +1011,10 @@ class Driver(metaclass=abc.ABCMeta):
         for name, param in model.named_parameters():
             if name in state_dict and hasattr(param, "sharded_dims_mp"):
                 state_dict[name].sharded_dims_mp = param.sharded_dims_mp
-        for name, buf in model.named_buffers():
-            if name in state_dict and hasattr(buf, "sharded_dims_mp"):
-                state_dict[name].sharded_dims_mp = buf.sharded_dims_mp
+        for name, _, dims, annotated in named_persistent_buffers(model):
+            name = name.removeprefix(prefix)
+            if annotated and name in state_dict:
+                state_dict[name].sharded_dims_mp = dims
 
         store_dict = {"model_state": state_dict, "checkpoint_format": checkpoint_format_tag("flexible")}
 

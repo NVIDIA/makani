@@ -46,6 +46,7 @@ from makani.models.common.pointwise_conv import PointwiseConv2d
 
 # more distributed stuff
 from makani.distributed import comm
+from makani.distributed.helpers import annotate_buffer
 from makani.utils.grids import sht_grid
 
 # for annotation of models
@@ -643,10 +644,13 @@ class AtmoSphericNeuralOperatorNet31(nn.Module):
         self.out_grid = sht_grid(self.out_shape, model_grid_type)
         self.internal_grid = sht_grid((self.h, self.w), sht_grid_type)
 
+        # replicated over the model ranks, as checkpoints take a persistent buffer without annotation
         if normalization_means is not None:
             self.register_buffer("normalization_means", torch.as_tensor(normalization_means))
+            annotate_buffer(self, "normalization_means", [None] * self.normalization_means.dim())
         if normalization_stds is not None:
             self.register_buffer("normalization_stds", torch.as_tensor(normalization_stds))
+            annotate_buffer(self, "normalization_stds", [None] * self.normalization_stds.dim())
 
         # initialize spectral transforms
         self._init_spectral_transforms(hard_thresholding_fraction, lmax)
