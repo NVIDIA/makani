@@ -25,6 +25,7 @@ import torch
 from makani.utils.functions import expand_history
 from makani.utils.params import ParamsBase, ensure_resampled_shapes
 from makani.driver.base import Driver
+from makani.distributed.helpers import annotate_buffer
 from makani.third_party.climt.zenith_angle import cos_zenith_angle
 from makani.data.data_helpers import get_data_normalization
 from makani.data.batch import ZENITH
@@ -172,9 +173,13 @@ class ModelWrapper(torch.nn.Module):
         out_scale = torch.as_tensor(scale[:, self.params.out_channels]).to(torch.float32)
 
         self.register_buffer("in_bias", in_bias, persistent=True)
+        annotate_buffer(self, "in_bias", [None] * self.in_bias.dim())
         self.register_buffer("in_scale", in_scale, persistent=True)
+        annotate_buffer(self, "in_scale", [None] * self.in_scale.dim())
         self.register_buffer("out_bias", out_bias, persistent=True)
+        annotate_buffer(self, "out_bias", [None] * self.out_bias.dim())
         self.register_buffer("out_scale", out_scale, persistent=True)
+        annotate_buffer(self, "out_scale", [None] * self.out_scale.dim())
 
     @property
     def in_channels(self):

@@ -30,7 +30,7 @@ import torch.distributed as dist
 from torch.optim import Optimizer
 
 from makani.distributed import comm
-from makani.distributed.helpers import gather_uneven
+from makani.distributed.helpers import gather_uneven, named_persistent_buffers
 
 from torch_harmonics.distributed import split_tensor_along_dim
 
@@ -487,6 +487,11 @@ def gather_model_state_dict(model: nn.Module, grads: Optional[bool] = False) -> 
             if hasattr(param, "sharded_dims_mp")
             for d, group in enumerate(param.sharded_dims_mp)
             if group is not None
+        ] + [
+            f"{name}:{d}:{group}"
+            for name, _, dims, _ in named_persistent_buffers(model)
+            for d, group in enumerate(dims)
+            if group is not None
         ]
         # deterministic hash (Python's hash() is per-process randomized)
         sig = zlib.crc32(("|".join(plan)).encode())
@@ -529,6 +534,14 @@ def gather_model_state_dict(model: nn.Module, grads: Optional[bool] = False) -> 
 
             state_dict[name + ".grad"] = grad
 
+    # then the persistent buffers, as the parameters: gathered over the groups they are annotated as split over
+    for name, buffer, dims, _ in named_persistent_buffers(model):
+        value = buffer.clone()
+        for d, group in enumerate(dims):
+            if group is not None:
+                value = gather_uneven(value, d, group)
+        state_dict[name] = value.cpu()
+
     # the extra states of the modules, which are no parameters
     gather_extra_states(model, state_dict)
 
@@ -565,6 +578,19 @@ def scatter_model_state_dict(model: nn.Module, state_dict: OrderedDict, strict: 
         elif strict:
             # TODO: maybe do at least a warning for non-strict mode
             raise ValueError(f"Missing key {name}")
+
+    # then the persistent buffers, split like the parameters
+    for name, _, dims, _ in named_persistent_buffers(model):
+        if name not in state_dict:
+            if strict:
+                raise ValueError(f"Missing key {name}")
+            continue
+        value = state_dict[name]
+        for d, group in enumerate(dims):
+            if (group is None) or (comm.get_size(group) == 1):
+                continue
+            value = split_tensor_along_dim(value, dim=d, num_chunks=comm.get_size(group))[comm.get_rank(group)]
+        state_dict[name] = value
 
     return state_dict
 

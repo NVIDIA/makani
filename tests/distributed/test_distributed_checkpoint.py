@@ -22,7 +22,8 @@ import torch.distributed as dist
 
 from makani.distributed import comm
 from makani.driver.base import Driver
-from makani.driver.checkpoint import gather_model_state_dict
+from makani.driver.checkpoint import gather_model_state_dict, load_checkpoint
+from makani.distributed.helpers import annotate_buffer, named_persistent_buffers
 
 from .distributed_helpers import (
     _init_grid,
@@ -105,6 +106,20 @@ class _ExtraStateModel(_ShardedTestModel):
     def __init__(self, local_weight: torch.Tensor, num_features: int):
         super().__init__(local_weight, num_features)
         self.state = _ExtraState(torch.tensor([float(comm.get_rank("model"))]))
+
+
+class _BufferModel(_ShardedTestModel):
+    """The sharded test model with persistent buffers: one split over (h, w) like the weight, one annotated as
+    replicated, one replicated without annotation, and a non-persistent one, which checkpoints leave out."""
+
+    def __init__(self, local_weight: torch.Tensor, num_features: int):
+        super().__init__(local_weight, num_features)
+        self.register_buffer("table", 2.0 * local_weight.clone())
+        annotate_buffer(self, "table", [None, None, "h", "w"])
+        self.register_buffer("scale", torch.arange(num_features, dtype=torch.float32))
+        annotate_buffer(self, "scale", [None])
+        self.register_buffer("offset", torch.ones(num_features))
+        self.register_buffer("cache", torch.ones(num_features), persistent=False)
 
 
 class TestDistributedCheckpoint(unittest.TestCase):
@@ -280,6 +295,91 @@ class TestDistributedCheckpoint(unittest.TestCase):
         # 4. Per-rank shard must match the pre-save snapshot.
         with self.subTest(desc="weights match after flexible restore"):
             self._verify_match(model, snapshot, label="flexible", verbose=verbose)
+
+    # ----------------------------------------------------------------------
+    # Persistent buffers: saved after the parameters, gathered and split like
+    # them where annotated, else replicated
+    # ----------------------------------------------------------------------
+    def _buffer_model(self):
+        return _BufferModel(self._build_local_slice(), num_features=self.num_features).to(self.device)
+
+    def _snapshot_buffers(self, model):
+        return {name: buffer.detach().clone() for name, buffer, _, _ in named_persistent_buffers(model)}
+
+    def _verify_buffers(self, model, snapshot, label):
+        for name, buffer, _, _ in named_persistent_buffers(model):
+            self.assertTrue(
+                reduce_success(torch.equal(buffer.cpu(), snapshot[name].cpu()), self.device),
+                msg=f"[{label}] rank {self.world_rank} buffer '{name}' mismatch after restore",
+            )
+
+    def test_buffer_annotation(self):
+        model = self._buffer_model()
+        annotations = {name: (dims, annotated) for name, _, dims, annotated in named_persistent_buffers(model)}
+        self.assertEqual(
+            annotations,
+            {
+                "table": ([None, None, "h", "w"], True),
+                "scale": ([None], True),
+                "offset": ([None], False),
+            },
+        )
+        # moving the module replaces its buffers, the annotation stays
+        model.double()
+        self.assertEqual(
+            dict((n, d) for n, _, d, _ in named_persistent_buffers(model))["table"], [None, None, "h", "w"]
+        )
+        with self.assertRaises(ValueError):
+            annotate_buffer(model, "cache", [None])
+        with self.assertRaises(ValueError):
+            annotate_buffer(model, "scale", [None, None])
+
+    def test_flexible_buffers_roundtrip(self, verbose=False):
+        ckpt_path = os.path.join(self.tmpdir, "flexible_buffers_ckpt_mp{mp_rank}_v0.tar")
+
+        model = self._buffer_model()
+        snapshot = self._snapshot_buffers(model)
+        Driver.save_checkpoint(ckpt_path, model, checkpoint_mode="flexible")
+        if dist.is_initialized():
+            dist.barrier()
+
+        # the file holds the full buffers, independent of the decomposition, and no non-persistent one
+        stored = load_checkpoint(ckpt_path.format(mp_rank=0), map_location="cpu")["model_state"]
+        with self.subTest(desc="buffers stored in full"):
+            # drawn as _build_local_slice draws it, on the device of the run
+            torch.manual_seed(12345)
+            full = torch.randn(1, self.num_features, self.global_h, self.global_w, device=self.device).cpu()
+            self.assertTrue(torch.allclose(stored["table"], 2.0 * full))
+            self.assertEqual(stored["table"].sharded_dims_mp, [None, None, "h", "w"])
+            self.assertTrue(torch.equal(stored["scale"], torch.arange(self.num_features, dtype=torch.float32)))
+            self.assertIn("offset", stored)
+            self.assertNotIn("cache", stored)
+
+        with torch.no_grad():
+            for _, buffer, _, _ in named_persistent_buffers(model):
+                buffer.zero_()
+        Driver._restore_checkpoint_flexible(ckpt_path, model, strict=True)
+        with self.subTest(desc="buffers match after flexible restore"):
+            self._verify_buffers(model, snapshot, "flexible")
+
+    def test_legacy_buffers_roundtrip(self, verbose=False):
+        ckpt_path = os.path.join(self.tmpdir, "legacy_buffers_ckpt_mp{mp_rank}_v0.tar")
+
+        model = self._buffer_model()
+        snapshot = self._snapshot_buffers(model)
+        Driver.save_checkpoint(ckpt_path, model, checkpoint_mode="legacy")
+        if dist.is_initialized():
+            dist.barrier()
+
+        # the per-rank file carries the split of the buffer, for convert_checkpoint to consolidate it
+        stored = load_checkpoint(ckpt_path.format(mp_rank=comm.get_rank("model")), map_location="cpu")["model_state"]
+        self.assertEqual(stored["table"].sharded_dims_mp, [None, None, "h", "w"])
+
+        with torch.no_grad():
+            for _, buffer, _, _ in named_persistent_buffers(model):
+                buffer.zero_()
+        Driver._restore_checkpoint_legacy(ckpt_path, model, strict=True, validate_comms=True)
+        self._verify_buffers(model, snapshot, "legacy")
 
     def test_flexible_extra_states_roundtrip(self, verbose=False):
         """The extra states of the modules, which are no parameters, come back to the model rank that saved them."""

@@ -24,6 +24,7 @@ from makani.models.common.pointwise_conv import pointwise_conv2d
 from torch import amp
 
 import makani.models.constants as const
+from makani.distributed.helpers import annotate_buffer
 
 
 class _HydrostaticBalanceWrapper(nn.Module):
@@ -182,7 +183,9 @@ class _HydrostaticBalanceWrapper(nn.Module):
             inp_bias[0, len(self.z_idx) + 1 : len(self.z_idx) + len(self.q_idx) + 1, 0, 0] = q_bias[0, :, 0, 0]
             inp_scale[0, len(self.z_idx) + 1 : len(self.z_idx) + len(self.q_idx) + 1, 0, 0] = q_scale[0, :, 0, 0]
         self.register_buffer("inp_scale", inp_scale, persistent=True)
+        annotate_buffer(self, "inp_scale", [None] * self.inp_scale.dim())
         self.register_buffer("inp_bias", inp_bias, persistent=True)
+        annotate_buffer(self, "inp_bias", [None] * self.inp_bias.dim())
 
         # output
         # scale
@@ -198,7 +201,9 @@ class _HydrostaticBalanceWrapper(nn.Module):
             out_bias[:, self.q_idx, ...] = q_bias[...]
             out_scale[:, self.q_idx, ...] = q_scale[...]
         self.register_buffer("out_scale", out_scale, persistent=True)
+        annotate_buffer(self, "out_scale", [None] * self.out_scale.dim())
         self.register_buffer("out_bias", out_bias, persistent=True)
+        annotate_buffer(self, "out_bias", [None] * self.out_bias.dim())
 
     def forward(self, inp: torch.Tensor) -> torch.Tensor:
         itype = inp.dtype
