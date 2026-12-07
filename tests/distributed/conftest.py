@@ -24,8 +24,10 @@ required and why it must happen at configure time.
 
 It also surfaces the full H x W x M x E x B decomposition (spatial h/w, matmul m,
 ensemble e and the auto-filled batch remainder b): ``pytest_report_header`` prints
-it once at the top of the session and ``pytest_collection_modifyitems`` appends
-``[h=H,w=W,...]`` to each distributed test's node id (m/e/b shown only when > 1).
+it once at the top of the session and ``pytest_report_teststatus`` appends
+``[h=H,w=W,...]`` to each distributed test's status in ``-v`` output (m/e/b shown only
+when > 1), through the public report hook rather than the node id, which pytest 9 no
+longer prints from ``item._nodeid``.
 
 Escape hatch: setting ``MAKANI_TEST_NO_SILENCE=1`` (and only ``1``) in the environment disables the
 silencing on every rank -- useful when debugging a per-rank failure (e.g. a
@@ -158,18 +160,32 @@ def pytest_report_header(config):
     return f"distributed grid: H x W x M x E x B = {h} x {w} x {m} x {e} x {b}"
 
 
-def pytest_collection_modifyitems(config, items):
-    """Append the grid to each distributed test's node id (e.g. ``...[h=2,w=4,e=2,b=2]``)
+@pytest.hookimpl(hookwrapper=True)
+def pytest_report_teststatus(report, config):
+    """Append the grid to each distributed test's status (e.g. ``PASSED [h=2,w=4,e=2,b=2]``)
     so the decomposition is visible alongside every test name in ``-v`` output. The
     ``m``/``e``/``b`` components are only shown when that dimension is enabled (> 1).
+
+    The status rather than the node id: pytest 9 builds the printed name from a
+    structured id, so overwriting ``item._nodeid`` no longer shows. Quiet output keeps
+    its one-letter statuses.
     """
+    outcome = yield
     grid = _grid()
     if not _is_distributed(grid):
         return
-    suffix = _grid_suffix(grid)
-    for item in items:
-        if item.fspath.basename.startswith("test_distributed_"):
-            item._nodeid = item.nodeid + suffix
+    if not os.path.basename(report.fspath).startswith("test_distributed_"):
+        return
+    category, letter, word = outcome.get_result()
+    # an empty word is a passing setup or teardown, which prints nothing
+    if not word:
+        return
+    suffix = " " + _grid_suffix(grid)
+    if isinstance(word, tuple):
+        word = (word[0] + suffix, word[1])
+    else:
+        word = word + suffix
+    outcome.force_result((category, letter, word))
 
 
 @pytest.fixture(autouse=True)
