@@ -358,22 +358,17 @@ class TestPowerSpectra(unittest.TestCase):
         )
         self.assertEqual(float(stats["global_meanvar"]["counts"]), 5.0)
 
-    def test_script_uses_the_grid_of_the_dataset(self):
-        # on a Gaussian grid, the spectra need the transform of that grid
+    def _run_script(self, data, grid_type, extra_args=()):
+        """Run compute_spectra on the samples ``data``, one file per tensor, and return the saved means and stds."""
         import subprocess
 
-        generator = torch.Generator().manual_seed(7)
-        data = [
-            self.isht(torch.randn(n, 2, self.sht.lmax, self.sht.mmax, dtype=torch.complex128, generator=generator))
-            for n in (3, 4)
-        ]
         with tempfile.TemporaryDirectory() as tmpdir:
             input_dir = os.path.join(tmpdir, "data")
             os.makedirs(input_dir)
             for i, d in enumerate(data):
                 _write_fields(os.path.join(input_dir, f"{i}.h5"), d.numpy())
             metadata_file = init_dataset_metadata(
-                os.path.join(tmpdir, "metadata"), channel_names=["a", "b"], grid_type="legendre-gauss"
+                os.path.join(tmpdir, "metadata"), channel_names=["a", "b"], grid_type=grid_type
             )
             output_dir = os.path.join(tmpdir, "out")
             os.makedirs(output_dir)
@@ -388,7 +383,7 @@ class TestPowerSpectra(unittest.TestCase):
                 output_dir,
                 "--batch_size",
                 "2",
-            ]
+            ] + list(extra_args)
             result = subprocess.run(
                 [sys.executable, "-m", "makani.datasets.compute_spectra"] + args,
                 capture_output=True,
@@ -400,10 +395,48 @@ class TestPowerSpectra(unittest.TestCase):
             means = np.load(os.path.join(output_dir, "power_spectra_means.npy"))
             stds = np.load(os.path.join(output_dir, "power_spectra_stds.npy"))
 
+        return means, stds
+
+    def test_script_uses_the_grid_of_the_dataset(self):
+        # on a Gaussian grid, the spectra need the transform of that grid
+        generator = torch.Generator().manual_seed(7)
+        data = [
+            self.isht(torch.randn(n, 2, self.sht.lmax, self.sht.mmax, dtype=torch.complex128, generator=generator))
+            for n in (3, 4)
+        ]
+        means, stds = self._run_script(data, "legendre-gauss")
+
         all_data = torch.cat(data)
         power = torch.sum(
             torch.abs(self.sht(all_data)) ** 2 * torch.tensor([1.0] + [2.0] * (self.sht.mmax - 1)), dim=-1
         )
+        np.testing.assert_allclose(means, power.mean(0).numpy(), rtol=1e-5)
+        np.testing.assert_allclose(stds, power.std(0, correction=0).numpy(), rtol=1e-5)
+
+    @parameterized.expand([("lmax", 8, None), ("lmax_and_mmax", 8, 3)])
+    def test_script_band_limit(self, _, lmax, mmax):
+        # an equiangular grid with 9 latitudes resolves 8 degrees, beyond the default truncation of
+        # torch-harmonics; the spectra of fields with power in all of them come out exact with --lmax 8
+        from torch_harmonics import InverseRealSHT, RealSHT
+
+        grid = make_grid((9, 16), "equiangular")
+        self.assertLess(RealSHT(grid).lmax, lmax)
+        isht = InverseRealSHT(grid, lmax=lmax, mmax=lmax).to(torch.float64)
+
+        generator = torch.Generator().manual_seed(11)
+        coeffs = torch.randn(7, 2, lmax, lmax, dtype=torch.complex128, generator=generator)
+        # spherical harmonics have degrees l >= m, and the coefficients of order 0 of a real field are real
+        coeffs = torch.tril(coeffs)
+        coeffs[..., 0] = coeffs[..., 0].real
+        data = [isht(coeffs[:3]), isht(coeffs[3:])]
+
+        extra_args = ["--lmax", str(lmax)] + ([] if mmax is None else ["--mmax", str(mmax)])
+        means, stds = self._run_script(data, "equiangular", extra_args)
+
+        # mmax defaults to lmax
+        mmax = lmax if mmax is None else mmax
+        power = torch.sum(torch.abs(coeffs[..., :mmax]) ** 2 * torch.tensor([1.0] + [2.0] * (mmax - 1)), dim=-1)
+        self.assertEqual(means.shape, (2, lmax))
         np.testing.assert_allclose(means, power.mean(0).numpy(), rtol=1e-5)
         np.testing.assert_allclose(stds, power.std(0, correction=0).numpy(), rtol=1e-5)
 
