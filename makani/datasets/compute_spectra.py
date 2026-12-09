@@ -123,6 +123,8 @@ def compute_power_spectra(
     metadata_file: str,
     batch_size: Optional[int] = 16,
     reduction_group_size: Optional[int] = 8,
+    lmax: Optional[int] = None,
+    mmax: Optional[int] = None,
 ):
     """Function to compute power spectra of all variables of a makani HDF5 dataset.
 
@@ -155,6 +157,14 @@ def compute_power_spectra(
         is merely a performance setting. Bigger batches are more efficient but require more memory.
     reduction_group_size : int
         Reduction group size for the parallel Welford reduction, clamped to a divisor of the number of ranks. The ranks are partitioned accordingly. Changing this value impacts performance but not numerical accuracy.
+    lmax : int, optional
+        Band limit of the SHT (exclusive, number of degrees). Defaults to the default truncation of torch-harmonics for the grid,
+        which is the band limit its quadrature integrates exactly, e.g. 361 for a 721x1440 equiangular grid. A larger value, such as 720,
+        resolves data with content beyond it (ERA5 is TL639): on equiangular grids, torch-harmonics then recovers the coefficients exactly
+        up to the grid's ``max_recoverable_degree`` (720 on 721x1440). Beyond that it warns on equiangular grids and refuses on
+        Legendre-Gauss ones.
+    mmax : int, optional
+        Order limit of the SHT (exclusive). Defaults to lmax.
     """
 
     # disable gradients globally
@@ -217,7 +227,11 @@ def compute_power_spectra(
     height, width = (data_shape[2], data_shape[3])
 
     # SHT:
-    sht = RealSHT(make_grid((height, width), grid_type)).to(device)
+    if mmax is None:
+        mmax = lmax
+    sht = RealSHT(make_grid((height, width), grid_type), lmax=lmax, mmax=mmax).to(device)
+    if comm_rank == 0:
+        print(f"SHT band limits: lmax={sht.lmax}, mmax={sht.mmax}")
 
     if comm_rank == 0:
         print(
@@ -326,6 +340,8 @@ def main(args):
         metadata_file=args.metadata_file,
         batch_size=args.batch_size,
         reduction_group_size=args.reduction_group_size,
+        lmax=args.lmax,
+        mmax=args.mmax,
     )
 
     return
@@ -349,6 +365,13 @@ if __name__ == "__main__":
         default=16,
         help="Batch size used for reading chunks from a file at a time to avoid OOM errors.",
     )
+    parser.add_argument(
+        "--lmax",
+        type=int,
+        default=None,
+        help="Band limit of the SHT (exclusive). Default: the default truncation of torch-harmonics for the grid (361 for 721x1440 equiangular, which resolves up to --lmax 720).",
+    )
+    parser.add_argument("--mmax", type=int, default=None, help="Order limit of the SHT (exclusive). Default: lmax.")
     args = parser.parse_args()
 
     main(args)
