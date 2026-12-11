@@ -51,7 +51,7 @@ if __name__ == "__main__":
         "--output_memory_buffer_size",
         default=None,
         type=int,
-        help="Number of (initial-condition x leadtime) steps to buffer in local memory before flushing to disk. With valid_autoreg_steps=R, one initial condition produces R+1 steps; setting this below R+1 enables mid-rollout flushing, which is useful when a single trajectory does not fit in memory. Bigger values use more memory but reduce I/O overhead. Defaults to the entire run (num_samples * (R+1)). Clamped to at least the local batch size. Pass 0 (or any non-positive value) to disable buffering entirely and stream every step directly to disk.",
+        help="Number of (initial-condition x leadtime) steps to buffer in local memory before flushing to disk. With valid_autoreg_steps=R, one initial condition produces R+2 steps (the initial condition and R+1 forecasts); setting this below R+2 enables mid-rollout flushing, which is useful when a single trajectory does not fit in memory. Bigger values use more memory but reduce I/O overhead. Defaults to the entire run (num_samples * (R+2)). Clamped to at least the local batch size. Pass 0 (or any non-positive value) to disable buffering entirely and stream every step directly to disk.",
     )
     parser.add_argument(
         "--mask_file",
@@ -106,6 +106,12 @@ if __name__ == "__main__":
         help="At what interval to sample initial conditions. Needs to be an integer number specifying the step in terms of dhours.",
     )
     parser.add_argument(
+        "--rollout_steps",
+        default=-1,
+        type=int,
+        help="Autoregressive steps per initial condition, overriding the config's valid_autoreg_steps. Each initial condition is rolled out over rollout_steps + 1 forecast steps, which with the initial condition gives rollout_steps + 2 recorded lead times; 0 gives a single forecast step. Negative values keep the config's value.",
+    )
+    parser.add_argument(
         "--dataloader",
         default="multifiles",
         choices=["multifiles", "dali"],
@@ -126,6 +132,10 @@ if __name__ == "__main__":
 
     # copy the command line options into the parameters
     arguments_to_params(params, args)
+
+    # the rollout length overrides the config before anything is derived from it
+    if args.rollout_steps >= 0:
+        params["valid_autoreg_steps"] = args.rollout_steps
 
     # make sure to reconfigure logger after the pytorch distributed init
     comm.init(

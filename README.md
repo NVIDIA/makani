@@ -79,6 +79,7 @@ By default, the inference script will perform inference on the out-of-sample dat
 | Start date                | `--start_date`                                | 2018-01-01+UTC00:00:00       |
 | End date                  | `--end_date`                                  | 2018-12-31+UTC24:00:00       |
 | Date step (in hours)      | `--date_step`                                 | 1,2,...                      |
+| Rollout steps             | `--rollout_steps`                             | overrides `valid_autoreg_steps` |
 | Output file               | `--output_file`                               | file path for field outputs  |
 | Output channels           | `--output_channels`                           | channels to write out        |
 | Metrics file              | `--metrics_file`                              | file path for metrics output |
