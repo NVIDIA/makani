@@ -14,12 +14,34 @@
 # limitations under the License.
 
 
+import argparse
 from more_itertools import batched, divide
 from typing import Optional, List, Iterator, Tuple, Sequence, Union
 import datetime as dt
 
 import torch.utils.data as tud
 from torch import Tensor
+
+
+def add_rollout_steps_argument(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
+    """Add ``--rollout_steps``, which overrides the config's ``valid_autoreg_steps``; see :func:`rollout_steps_to_params`."""
+    parser.add_argument(
+        "--rollout_steps",
+        default=-1,
+        type=int,
+        help="Autoregressive steps per initial condition, overriding the config's valid_autoreg_steps. Each initial condition is rolled out over rollout_steps + 1 forecast steps, which with the initial condition gives rollout_steps + 2 recorded lead times; 0 gives a single forecast step. Negative values keep the config's value.",
+    )
+    return parser
+
+
+def rollout_steps_to_params(params, args: argparse.Namespace):
+    """Set ``valid_autoreg_steps`` from ``--rollout_steps`` unless it is negative, which keeps the config's value.
+
+    Zero is a valid override, a rollout of a single forecast step.
+    """
+    if args.rollout_steps >= 0:
+        params["valid_autoreg_steps"] = args.rollout_steps
+    return params
 
 
 def split_list(lst: Sequence[int], nchunks: int) -> List[List[int]]:

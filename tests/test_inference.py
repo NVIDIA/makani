@@ -21,12 +21,45 @@ import datetime as dt
 sys.path.append(os.path.dirname(os.path.dirname(__file__)))
 
 from makani.inference.helpers import (
+    add_rollout_steps_argument,
+    rollout_steps_to_params,
     split_list,
     SortedIndexSampler,
     SimpleIndexSampler,
     translate_date_sampler_to_timedelta_sampler,
     compute_inference_range,
 )
+from makani.utils.argument_parser import get_default_argument_parser
+from makani.utils.params import ParamsBase
+
+
+class TestRolloutStepsArgument(unittest.TestCase):
+    """``--rollout_steps`` overrides the config's ``valid_autoreg_steps`` unless it is negative."""
+
+    CONFIG_STEPS = 7
+
+    def _params(self, argv):
+        parser = add_rollout_steps_argument(get_default_argument_parser())
+        params = ParamsBase()
+        params["valid_autoreg_steps"] = self.CONFIG_STEPS
+        return rollout_steps_to_params(params, parser.parse_args(argv))
+
+    def test_omitted_flag_keeps_the_config(self):
+        self.assertEqual(self._params([]).valid_autoreg_steps, self.CONFIG_STEPS)
+
+    def test_negative_value_keeps_the_config(self):
+        self.assertEqual(self._params(["--rollout_steps=-3"]).valid_autoreg_steps, self.CONFIG_STEPS)
+
+    def test_zero_is_a_single_step_override(self):
+        self.assertEqual(self._params(["--rollout_steps=0"]).valid_autoreg_steps, 0)
+
+    def test_positive_value_overrides_the_config(self):
+        self.assertEqual(self._params(["--rollout_steps=40"]).valid_autoreg_steps, 40)
+
+    def test_omitted_flag_leaves_an_unset_config_unset(self):
+        parser = add_rollout_steps_argument(get_default_argument_parser())
+        params = rollout_steps_to_params(ParamsBase(), parser.parse_args([]))
+        self.assertFalse(params.is_set("valid_autoreg_steps"))
 
 
 class TestSplitList(unittest.TestCase):

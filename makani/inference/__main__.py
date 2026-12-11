@@ -32,6 +32,7 @@ from makani.utils import profiling
 
 # import trainer
 from makani.inference import Inferencer
+from makani.inference.helpers import add_rollout_steps_argument, rollout_steps_to_params
 
 if __name__ == "__main__":
     parser = argument_parser.get_default_argument_parser()
@@ -105,12 +106,7 @@ if __name__ == "__main__":
         default=1,
         help="At what interval to sample initial conditions. Needs to be an integer number specifying the step in terms of dhours.",
     )
-    parser.add_argument(
-        "--rollout_steps",
-        default=-1,
-        type=int,
-        help="Autoregressive steps per initial condition, overriding the config's valid_autoreg_steps. Each initial condition is rolled out over rollout_steps + 1 forecast steps, which with the initial condition gives rollout_steps + 2 recorded lead times; 0 gives a single forecast step. Negative values keep the config's value.",
-    )
+    add_rollout_steps_argument(parser)
     parser.add_argument(
         "--dataloader",
         default="multifiles",
@@ -134,8 +130,7 @@ if __name__ == "__main__":
     arguments_to_params(params, args)
 
     # the rollout length overrides the config before anything is derived from it
-    if args.rollout_steps >= 0:
-        params["valid_autoreg_steps"] = args.rollout_steps
+    rollout_steps_to_params(params, args)
 
     # make sure to reconfigure logger after the pytorch distributed init
     comm.init(
