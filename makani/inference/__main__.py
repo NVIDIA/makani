@@ -32,6 +32,7 @@ from makani.utils import profiling
 
 # import trainer
 from makani.inference import Inferencer
+from makani.inference.helpers import add_rollout_steps_argument, rollout_steps_to_params
 
 if __name__ == "__main__":
     parser = argument_parser.get_default_argument_parser()
@@ -51,7 +52,7 @@ if __name__ == "__main__":
         "--output_memory_buffer_size",
         default=None,
         type=int,
-        help="Number of (initial-condition x leadtime) steps to buffer in local memory before flushing to disk. With valid_autoreg_steps=R, one initial condition produces R+1 steps; setting this below R+1 enables mid-rollout flushing, which is useful when a single trajectory does not fit in memory. Bigger values use more memory but reduce I/O overhead. Defaults to the entire run (num_samples * (R+1)). Clamped to at least the local batch size. Pass 0 (or any non-positive value) to disable buffering entirely and stream every step directly to disk.",
+        help="Number of (initial-condition x leadtime) steps to buffer in local memory before flushing to disk. With valid_autoreg_steps=R, one initial condition produces R+2 steps (the initial condition and R+1 forecasts); setting this below R+2 enables mid-rollout flushing, which is useful when a single trajectory does not fit in memory. Bigger values use more memory but reduce I/O overhead. Defaults to the entire run (num_samples * (R+2)). Clamped to at least the local batch size. Pass 0 (or any non-positive value) to disable buffering entirely and stream every step directly to disk.",
     )
     parser.add_argument(
         "--mask_file",
@@ -105,6 +106,7 @@ if __name__ == "__main__":
         default=1,
         help="At what interval to sample initial conditions. Needs to be an integer number specifying the step in terms of dhours.",
     )
+    add_rollout_steps_argument(parser)
     parser.add_argument(
         "--dataloader",
         default="multifiles",
@@ -126,6 +128,9 @@ if __name__ == "__main__":
 
     # copy the command line options into the parameters
     arguments_to_params(params, args)
+
+    # the rollout length overrides the config before anything is derived from it
+    rollout_steps_to_params(params, args)
 
     # make sure to reconfigure logger after the pytorch distributed init
     comm.init(
