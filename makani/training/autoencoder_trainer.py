@@ -198,6 +198,7 @@ class AutoencoderTrainer(Driver):
         # read out counters correctly
         self.iters = counters["iters"]
         self.start_epoch = counters["start_epoch"]
+        self.best_valid_loss = counters["best_valid_loss"]
         self.epoch = self.start_epoch
 
         # wait till everybody is ready
@@ -245,7 +246,6 @@ class AutoencoderTrainer(Driver):
             torch.cuda.reset_peak_memory_stats(self.device)
 
         training_start = time.time()
-        best_valid_loss = 1.0e6
         for epoch in range(self.start_epoch, self.params.max_epochs):
             if dist.is_initialized():
                 if self.train_sampler is not None:
@@ -294,7 +294,7 @@ class AutoencoderTrainer(Driver):
                 save_best = (not self.params.get("skip_validation", False)) and save_as_best_checkpoint(
                     self.params.best_checkpoint_path,
                     valid_logs["base"]["validation loss"],
-                    best_valid_loss,
+                    self.best_valid_loss,
                     self.device,
                 )
             else:
@@ -310,7 +310,13 @@ class AutoencoderTrainer(Driver):
             ):
                 store_start = time.time()
                 checkpoint_mode = self.params["save_checkpoint"]
-                counters = {"iters": self.iters, "epoch": self.epoch}
+                if save_best:
+                    self.best_valid_loss = valid_logs["base"]["validation loss"]
+                counters = {
+                    "iters": self.iters,
+                    "epoch": self.epoch,
+                    "best_valid_loss": self.best_valid_loss,
+                }
 
                 # increase checkpoint counter
                 self.checkpoint_version_current = (
@@ -346,7 +352,6 @@ class AutoencoderTrainer(Driver):
                         noise_rng_state=noise_rng_state,
                         checkpoint_mode=checkpoint_mode,
                     )
-                    best_valid_loss = valid_logs["base"]["validation loss"]
 
                 # time how long it took
                 store_stop = time.time()
