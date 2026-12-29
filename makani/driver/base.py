@@ -497,7 +497,7 @@ class Driver(metaclass=abc.ABCMeta):
         versions after the one it resumed from, and records the time it took in ``timers``.
         """
         params = self.params
-        counters = {"iters": 0, "start_epoch": 0}
+        counters = {"iters": 0, "start_epoch": 0, "best_valid_loss": 1.0e6}
         strict = params.get("strict_restore", True)
 
         if params.get("resuming", False):
@@ -794,6 +794,9 @@ class Driver(metaclass=abc.ABCMeta):
         if counters is not None:
             counters["iters"] = checkpoint["iters"]
             counters["start_epoch"] = checkpoint["epoch"]
+            # older checkpoints do not have it
+            if "best_valid_loss" in checkpoint:
+                counters["best_valid_loss"] = checkpoint["best_valid_loss"]
 
         if dataloader is not None:
             Driver._restore_dataloader_state(checkpoint, dataloader, strict=strict, log_to_screen=log_to_screen)
@@ -858,6 +861,9 @@ class Driver(metaclass=abc.ABCMeta):
         if counters is not None:
             counters["iters"] = checkpoint["iters"]
             counters["start_epoch"] = checkpoint["epoch"]
+            # older checkpoints do not have it
+            if "best_valid_loss" in checkpoint:
+                counters["best_valid_loss"] = checkpoint["best_valid_loss"]
 
         if dataloader is not None:
             Driver._restore_dataloader_state(checkpoint, dataloader, strict=strict, log_to_screen=log_to_screen)
@@ -967,6 +973,8 @@ class Driver(metaclass=abc.ABCMeta):
         if counters is not None:
             store_dict["iters"] = counters["iters"]
             store_dict["epoch"] = counters["epoch"]
+            if "best_valid_loss" in counters:
+                store_dict["best_valid_loss"] = counters["best_valid_loss"]
 
         # state of the training data pipeline, one entry per data-parallel rank
         if dataloader_state is not None:
@@ -1033,6 +1041,8 @@ class Driver(metaclass=abc.ABCMeta):
         if counters is not None:
             store_dict["iters"] = counters["iters"]
             store_dict["epoch"] = counters["epoch"]
+            if "best_valid_loss" in counters:
+                store_dict["best_valid_loss"] = counters["best_valid_loss"]
 
         # state of the training data pipeline, one entry per data-parallel rank
         if dataloader_state is not None:

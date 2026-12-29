@@ -422,6 +422,32 @@ class TestTrainerCheckpointing(_TrainerTestCase):
     @parameterized.expand(
         [(Trainer,), (EnsembleTrainer,), (StochasticTrainer,), (AutoencoderTrainer,)], skip_on_empty=True
     )
+    def test_resume_keeps_best_checkpoint(self, trainer_handle):
+        """A resumed run replaces the best checkpoint only if it improves on the best loss of the run so far."""
+        best_checkpoint_path = self.params.best_checkpoint_path.format(mp_rank=comm.get_rank("model"))
+
+        # one epoch per run, with the validation loss it is given and the epoch the best checkpoint is from after it
+        for epoch, (valid_loss, best_epoch) in enumerate([(0.5, 1), (0.9, 1), (0.7, 1), (0.3, 4)], start=1):
+            self.params.max_epochs = epoch
+            self.params.resuming = epoch > 1
+            trainer = trainer_handle(self.params, 0, device=torch.device("cpu"))
+            validate_one_epoch = trainer.validate_one_epoch
+
+            def _validate_one_epoch(*args, _run=validate_one_epoch, _loss=valid_loss, **kwargs):
+                valid_time, viz_time, logs = _run(*args, **kwargs)
+                logs["base"]["validation loss"] = _loss
+                return valid_time, viz_time, logs
+
+            with mock.patch.object(trainer, "validate_one_epoch", _validate_one_epoch):
+                trainer.train()
+
+            with self.subTest(desc=f"epoch {epoch}"):
+                checkpoint = torch.load(best_checkpoint_path, map_location="cpu", weights_only=False)
+                self.assertEqual(checkpoint["epoch"], best_epoch)
+
+    @parameterized.expand(
+        [(Trainer,), (EnsembleTrainer,), (StochasticTrainer,), (AutoencoderTrainer,)], skip_on_empty=True
+    )
     def test_pretrained(self, trainer_handle, verbose=False):
         device = torch.device("cpu")
 
